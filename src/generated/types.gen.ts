@@ -364,6 +364,10 @@ export type Account = {
    */
   maxDatasets: number;
   /**
+   * Maximum number of dataset collections your plan lets you keep. A new one past it is refused with `429` and `reason: PLAN_LIMIT`. The largest whole number means no limit of the plan; the platform's own limit still applies. The Datasets guide, "Collections by plan", lists them.
+   */
+  maxCollections?: number;
+  /**
    * Maximum size, in bytes, of a single dataset version as stored, that is the `bytes` of its ready version. For a CSV upload that is the converted file, not the file you upload, so estimate from the number of rows. The Datasets guide has the details.
    */
   maxDatasetBytes: number;
@@ -829,7 +833,7 @@ export type SweepBaseConfig = {
   sellFeeRate?: number;
   feeLeg?: "RECEIVED" | "QUOTE" | "BASE";
   /**
-   * Share of the free balance each entry locks, in percent (0-100]. Omitted, a backtest sizes every entry with everything available.
+   * Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. Omitted, a backtest sizes every entry with everything available.
    */
   percentAmountToLock?: number;
 };
@@ -1457,6 +1461,27 @@ export type DeclaredProperty = {
    */
   reflected?: boolean;
   /**
+   * `true` for one of the base properties the engine gives every strategy (`amnt`, `name`, `enabled`,
+   * `multiEntry`, `lockPcnt`, `minPcnt`, `minGain`, `whitelist`, `blacklist`, `warmUpMs`), `false` for one
+   * the strategy declares itself. Base properties are valid sweep and execute keys like any other, so the
+   * list is not filtered: this lets a client show only what the strategy declared. A strategy that
+   * declares a property under the name of a base one replaces it, and the entry is then the strategy's own
+   * (`false`, with its description and default).
+   *
+   * Absent for a strategy registered before this field existed, and then it says nothing about the origin
+   * of the entry: registering the same source again gives the same `strategyId` and a compilation that has it.
+   *
+   */
+  builtIn?: boolean;
+  /**
+   * The type of the value, for a client that has to normalise one (the axis of a sweep): `int`,
+   * `long`, `double` (any number with a fraction), `boolean` or `string`. Absent when the property
+   * is of any other type, and for a strategy registered before this field existed: registering the
+   * same source again fills it in.
+   *
+   */
+  type?: "int" | "long" | "double" | "boolean" | "string";
+  /**
    * Suggested sweep/range minimum, if declared. Advisory only, never validated.
    */
   min?: number;
@@ -1578,6 +1603,18 @@ export type StrategyState = {
    *
    */
   requiredSources?: Array<"Ticker" | "KLine" | "FundingRate">;
+  /**
+   * The property names a sweep or an execute param map accepts for this strategy: the list
+   * `POST /strategy` answered with when it was registered, read off the latest compilation.
+   * Best-effort, not exhaustive: see `DeclaredProperty`.
+   *
+   * **Absent is not "declares nothing".** Every strategy carries the engine's base properties
+   * (`amnt`, `enabled`, ...), so the list is never empty; absent means nothing was recorded for
+   * that compilation (one made before the list was kept), and registering the same source again
+   * gives the same `strategyId` and a compilation that has it. `GET /strategies` does not carry it.
+   *
+   */
+  declaredProperties?: Array<DeclaredProperty>;
   /**
    * When the verdict was recorded. Absent until there is one.
    */
@@ -2470,18 +2507,32 @@ export type LiveAttachment = {
    */
   state: string;
   /**
-   * Why it is `DETACHED` or `REFUSED`, when there is something to say: `OWNER` (you detached it), `REFUSED` (the platform refused it), `POOL_GONE` (a `dex` pool stopped being followed), `CAPACITY` (the platform has no room to follow it), `STRATEGY` (the strategy asked for it) or `NO_DATA` (an instrument of a centralized exchange that the platform does not capture sent nothing for five minutes). The set may grow.
+   * Why it is `DETACHED` or `REFUSED`, when there is something to say: `OWNER` (you detached it), `REFUSED` (the platform refused it), `POOL_GONE` (a `dex` pool stopped being followed), `CAPACITY` (the platform has no room to follow it), `STRATEGY` (the strategy asked for it) or `NO_DATA` (the platform has had no data for the source for a while: an instrument of a centralized exchange that it does not capture, or a `dex` pool or token whose data does not arrive). The set may grow.
    */
   reason?: string;
   /**
    * A sentence saying more about a `REFUSED` attachment. Do not parse it.
    */
   message?: string;
+  /**
+   * What the notice that made this attachment carried in its `data`, as text, the same keys and values the strategy reads in `onAttach`. Absent for an attachment that does not come from a notice and for a notice that carried none.
+   */
+  data?: {
+    [key: string]: string;
+  };
   createdAtMs: number;
   /**
    * Epoch milliseconds, when the last change to this attachment takes effect.
    */
   effectiveAtMs?: number;
+  /**
+   * Every change of this attachment, oldest first: each new `state`, or the same state with a new `reason` or
+   * `message`, and when it happened. So for a source the run let go you can tell since when it was read, and
+   * read the `message` of an earlier refusal. An attachment made before this was kept has one entry, its state
+   * at that time.
+   *
+   */
+  transitions?: Array<LiveAttachmentTransition>;
 };
 
 export type StartLiveRequest = {
@@ -2586,7 +2637,7 @@ export type LivePaperConfig = {
    */
   feeLeg?: "RECEIVED" | "QUOTE" | "BASE";
   /**
-   * Share of the account's free balance each entry locks, in percent. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).
+   * Share of the account's funds each entry locks, in percent, never more than the balance that is free. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).
    */
   percentAmountToLock?: number;
   /**
@@ -2876,6 +2927,123 @@ export type LiveRunSummary = {
    * Epoch milliseconds.
    */
   startedAtMs: number;
+  /**
+   * The `name` that a signal-channel notice gave each instrument the run reads now, by instrument (for a pool, its address). Absent when none did.
+   */
+  names?: {
+    [key: string]: string;
+  };
+};
+
+export type LiveAttachmentTransition = {
+  state: string;
+  atMs: number;
+  reason?: string;
+  message?: string;
+};
+
+export type LiveInstrumentSource = {
+  venueType?: string;
+  exchange?: string;
+  segment?: string;
+  type?: string;
+};
+
+/**
+ * Its latest attachment (see `LiveAttachment`, whose `transitions` say more).
+ */
+export type LiveInstrumentAttachment = {
+  attachmentId?: string;
+  state?: string;
+  reason?: string;
+  message?: string;
+  createdAtMs?: number;
+  effectiveAtMs?: number;
+};
+
+/**
+ * What the run's paper trading closed in it.
+ */
+export type LiveInstrumentPaper = {
+  trades?: number;
+  wins?: number;
+  pnl?: number;
+};
+
+export type LiveTradeInstrument = {
+  symbol: string;
+  /**
+   * For a pool, its address, when the run's sources name it.
+   */
+  id?: string;
+};
+
+export type LiveInstrument = {
+  /**
+   * The instrument as the run's source names it (for a pool, its address).
+   */
+  id: string;
+  /**
+   * Its symbol, as signals and trades carry it, when known.
+   */
+  symbol?: string;
+  /**
+   * The `name` the notice that attached it gave it.
+   */
+  name?: string;
+  source: LiveInstrumentSource;
+  attachment?: LiveInstrumentAttachment;
+  /**
+   * When the oldest of its signals still retained was produced, in the stage the run is in.
+   */
+  firstSignalAtMs?: number;
+  /**
+   * When the newest was produced.
+   */
+  lastSignalAtMs?: number;
+  paper?: LiveInstrumentPaper;
+};
+
+export type LiveInstrumentPage = {
+  instruments: Array<LiveInstrument>;
+  _links?: PublicLiveListLinks;
+};
+
+/**
+ * A trade the run's paper trading closed.
+ */
+export type LiveTrade = {
+  tradeId: string;
+  /**
+   * The paper account it belongs to (see `GET /live/{runId}/paper`).
+   */
+  account: string;
+  instrument: LiveTradeInstrument;
+  /**
+   * `long` or `short`.
+   */
+  side: string;
+  openedAtMs?: number;
+  closedAtMs: number;
+  heldMs?: number;
+  /**
+   * What went in, in the account's currency.
+   */
+  enterAmount: number;
+  /**
+   * What came out, in the account's currency.
+   */
+  exitAmount: number;
+  pnl: number;
+  /**
+   * `pnl` as a percent of `enterAmount`.
+   */
+  gainPct?: number;
+};
+
+export type LiveTradePage = {
+  trades: Array<LiveTrade>;
+  _links?: PublicLiveListLinks;
 };
 
 export type LiveListResponse = {
@@ -2912,12 +3080,12 @@ export type PublicLiveNextLink = {
 };
 
 /**
- * One page of a run's recorded signals, oldest first.
+ * One page of a run's recorded signals, in the requested order.
  */
 export type LiveSignalPage = {
   signals: Array<LiveSignal>;
   /**
-   * The oldest moment this run's signals can still be read from. Absent when the run has produced nothing yet. It moves forward over time as older signals are discarded, so a `sinceMs` earlier than this is served from here instead.
+   * The oldest moment this run's signals can still be read from. Absent while nothing is retained yet. It moves forward over time as older signals are discarded, so a `sinceMs` earlier than this is served from here instead.
    */
   availableSinceMs?: number;
   _links?: PublicLiveListLinks;
@@ -3323,7 +3491,7 @@ export type SignalNoticeSource = {
 export type SignalNoticeRequest = {
   source: SignalNoticeSource;
   /**
-   * A string of yours. Sending the same `ref` to the same channel answers the notice it already made.
+   * A string of yours that names the alert, not the instrument (`source` says which). Sending the same `ref` to the same channel while the notice it made has not expired answers that notice; once it has expired, the same `ref` makes a new notice.
    */
   ref?: string;
   /**
@@ -3331,7 +3499,7 @@ export type SignalNoticeRequest = {
    */
   expiresIn?: number;
   /**
-   * Anything else you want subscribers to read with the notice, as text: up to 16 entries, each key lower case (letters, digits, `_`, parts separated by `.`, up to 64 characters) and each value 1 to 256 characters with no control characters. It is shown with the delivery; it does not reach the strategy.
+   * Anything else you want subscribers to read with the notice, as text: up to 32 entries, each key lower case (letters, digits, `_`, parts separated by `.`, up to 64 characters) and each value 1 to 256 characters with no control characters. It is shown with the delivery, and the strategy of the run the notice feeds reads it in `onAttach` (see the Signals guide).
    */
   data?: {
     [key: string]: string;
@@ -3542,6 +3710,18 @@ export type SignalDelivery = {
    * The run the delivery is for.
    */
   runId?: string;
+  /**
+   * The subscription it came through. In `GET /live/{runId}/deliveries`.
+   */
+  subscriptionId?: string;
+  /**
+   * The channel it came from. In `GET /live/{runId}/deliveries`.
+   */
+  channelId?: string;
+  /**
+   * That channel's name. In `GET /live/{runId}/deliveries`.
+   */
+  channelName?: string;
   /**
    * The notice's instrument. Present from `dueAtMs` on.
    */
@@ -5198,9 +5378,12 @@ export type CreateCollectionErrors = {
    */
   413: ResponseError;
   /**
-   * You already have as many collections as an account can keep: `reason: COLLECTIONS_LIMIT`.
-   * Delete a collection to make room. It is a limit of the platform, not of a plan, so
-   * changing plan does not lift it. `retryable` is `false` and there is no `Retry-After`.
+   * You already keep as many collections as you may. `reason: PLAN_LIMIT` when it is your plan's
+   * limit (the Datasets guide, "Collections by plan", has the values; `GET /account` says
+   * yours as `maxCollections`); `reason: COLLECTIONS_LIMIT` when it is the limit of the
+   * platform, which is above every plan. Delete a collection to make room. `retryable` is
+   * `false` and there is no `Retry-After`. An account that already has more than its plan
+   * allows keeps all of them and cannot create another.
    *
    */
   429: ResponseError;
@@ -5877,6 +6060,12 @@ export type ListPublicLiveResponse =
 
 export type GetLiveRunData = {
   body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while the run reads the same.
+     */
+    "If-None-Match"?: string;
+  };
   path: {
     /**
      * The `runId` from `POST`/`GET`/`DELETE` `.../live`, from `GET /live` or from `GET /live/public`
@@ -6250,7 +6439,7 @@ export type GetLiveRunSignalsData = {
   };
   query?: {
     /**
-     * Start from this moment (epoch ms). Omitted, or older than the available window, starts at `availableSinceMs`. Ignored when `cursor` is given.
+     * Start from this moment (epoch ms). Omitted, or older than the available window, starts at `availableSinceMs`. With `order=desc`, the oldest moment to go back to. Ignored when `cursor` is given.
      */
     sinceMs?: number;
     /**
@@ -6267,6 +6456,21 @@ export type GetLiveRunSignalsData = {
      */
     type?: string;
     /**
+     * Keep the signals of one or more instruments by their id (`instrument.id`: a pool's
+     * address), comma-separated, matched exactly. For an instrument whose symbol is a short
+     * form of its address, this is the way to ask for it. Not together with `instrument`.
+     *
+     */
+    instrumentId?: string;
+    /**
+     * Keep the signals of one or more kinds (`kind`, such as `BUY` or `SELL`), comma-separated, matched exactly. Combines with `type`.
+     */
+    kind?: string;
+    /**
+     * `asc`, oldest first, or `desc`, newest first with `_links.next` going back in time. A cursor continues in the order it was given in.
+     */
+    order?: "asc" | "desc";
+    /**
      * Continue from a previous page's `_links.next`. Takes precedence over `sinceMs`.
      */
     cursor?: string;
@@ -6280,7 +6484,7 @@ export type GetLiveRunSignalsData = {
 
 export type GetLiveRunSignalsErrors = {
   /**
-   * `instrument`, `type`, `sinceMs`, `limit` or `cursor` is malformed.
+   * `instrument`, `instrumentId`, `type`, `kind`, `order`, `sinceMs`, `limit` or `cursor` is malformed, `instrument` and `instrumentId` were both given, or the cursor belongs to the other `order`.
    */
   400: ResponseError;
   /**
@@ -6313,6 +6517,162 @@ export type GetLiveRunSignalsResponses = {
 
 export type GetLiveRunSignalsResponse =
   GetLiveRunSignalsResponses[keyof GetLiveRunSignalsResponses];
+
+export type ListLiveRunDeliveriesData = {
+  body?: never;
+  path: {
+    runId: string;
+  };
+  query?: {
+    /**
+     * Keep the deliveries in one or more statuses, comma-separated (`PENDING`, `ATTACHED`, `REFUSED`, `EXPIRED`, `SKIPPED`).
+     */
+    status?: string;
+    /**
+     * The cursor from a previous page's `_links.next.href`. Omit for the first page.
+     */
+    cursor?: string;
+    /**
+     * Page size. Larger values are capped, not rejected.
+     */
+    limit?: number;
+  };
+  url: "/live/{runId}/deliveries";
+};
+
+export type ListLiveRunDeliveriesErrors = {
+  /**
+   * An invalid `status`, `cursor` or `limit`.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run of yours.
+   */
+  404: ResponseError;
+};
+
+export type ListLiveRunDeliveriesError =
+  ListLiveRunDeliveriesErrors[keyof ListLiveRunDeliveriesErrors];
+
+export type ListLiveRunDeliveriesResponses = {
+  /**
+   * A page of deliveries.
+   */
+  200: SignalDeliveryPage;
+};
+
+export type ListLiveRunDeliveriesResponse =
+  ListLiveRunDeliveriesResponses[keyof ListLiveRunDeliveriesResponses];
+
+export type ListLiveRunInstrumentsData = {
+  body?: never;
+  path: {
+    runId: string;
+  };
+  query?: {
+    /**
+     * The cursor from a previous page's `_links.next.href`. Omit for the first page.
+     */
+    cursor?: string;
+    limit?: number;
+  };
+  url: "/live/{runId}/instruments";
+};
+
+export type ListLiveRunInstrumentsErrors = {
+  /**
+   * An invalid `cursor` or `limit`.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run of yours.
+   */
+  404: ResponseError;
+};
+
+export type ListLiveRunInstrumentsError =
+  ListLiveRunInstrumentsErrors[keyof ListLiveRunInstrumentsErrors];
+
+export type ListLiveRunInstrumentsResponses = {
+  /**
+   * A page of the run's instruments.
+   */
+  200: LiveInstrumentPage;
+};
+
+export type ListLiveRunInstrumentsResponse =
+  ListLiveRunInstrumentsResponses[keyof ListLiveRunInstrumentsResponses];
+
+export type ListLiveRunTradesData = {
+  body?: never;
+  path: {
+    runId: string;
+  };
+  query?: {
+    /**
+     * Keep the trades of one or more symbols, comma-separated, matched exactly. Not together with `instrumentId`.
+     */
+    instrument?: string;
+    /**
+     * Keep the trades of one or more instruments by their id (a pool's address), comma-separated.
+     */
+    instrumentId?: string;
+    /**
+     * The cursor from a previous page's `_links.next.href`. Omit for the first page.
+     */
+    cursor?: string;
+    limit?: number;
+  };
+  url: "/live/{runId}/trades";
+};
+
+export type ListLiveRunTradesErrors = {
+  /**
+   * An invalid `instrument`, `instrumentId`, `cursor` or `limit`, or `instrument` and `instrumentId` together.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run, or not one you may read.
+   */
+  404: ResponseError;
+};
+
+export type ListLiveRunTradesError =
+  ListLiveRunTradesErrors[keyof ListLiveRunTradesErrors];
+
+export type ListLiveRunTradesResponses = {
+  /**
+   * A page of closed trades.
+   */
+  200: LiveTradePage;
+};
+
+export type ListLiveRunTradesResponse =
+  ListLiveRunTradesResponses[keyof ListLiveRunTradesResponses];
 
 export type GetLiveRunPaperData = {
   body?: never;
@@ -6776,7 +7136,7 @@ export type PublishSignalNoticeError =
 
 export type PublishSignalNoticeResponses = {
   /**
-   * Accepted. If the same `ref` was sent before to this channel, the notice it made, unchanged.
+   * Accepted. If the same `ref` was sent before to this channel and the notice it made has not expired, that notice, unchanged.
    */
   202: SignalNoticeAccepted;
 };
@@ -7045,7 +7405,7 @@ export type RedeemSignalCodeErrors = {
    */
   404: ResponseError;
   /**
-   * Someone else already redeemed this code (`reason: CODE_USED`).
+   * Someone else already redeemed this code (`reason: CODE_USED`), or you already subscribe to the channel of this code (`reason: ALREADY_SUBSCRIBED`; the code is not used).
    */
   409: ResponseError;
   /**

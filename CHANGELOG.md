@@ -1,5 +1,13 @@
 # @qtsurfer/api-client
 
+## 0.33.0
+
+### Minor Changes
+
+- Adopt OpenAPI 0.128.81. Read paged live run deliveries, instruments, and closed paper trades. Read run details conditionally with ETags and page live signals newest first with kind and instrument ID filters.
+
+  Expose attachment transitions and notice data, strategy property type and built-in flags, strategy state property lists, and the account's collection quota. Signal-channel notices reuse a reference only until expiry.
+
 ## 0.32.0
 
 ### Minor Changes

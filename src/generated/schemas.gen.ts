@@ -602,6 +602,11 @@ only their \`samples\` and are not held to it.
       description: "Maximum number of active datasets your tier allows.",
       example: 3,
     },
+    maxCollections: {
+      type: "integer",
+      description: `Maximum number of dataset collections your plan lets you keep. A new one past it is refused with \`429\` and \`reason: PLAN_LIMIT\`. The largest whole number means no limit of the plan; the platform's own limit still applies. The Datasets guide, "Collections by plan", lists them.`,
+      example: 2,
+    },
     maxDatasetBytes: {
       type: "integer",
       format: "int64",
@@ -1360,7 +1365,7 @@ export const SweepBaseConfigSchema = {
       exclusiveMinimum: 0,
       maximum: 100,
       description:
-        "Share of the free balance each entry locks, in percent (0-100]. Omitted, a backtest sizes every entry with everything available.",
+        "Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. Omitted, a backtest sizes every entry with everything available.",
     },
   },
 } as const;
@@ -2471,6 +2476,30 @@ available through the property map (\`false\`).
 `,
       example: true,
     },
+    builtIn: {
+      type: "boolean",
+      description: `\`true\` for one of the base properties the engine gives every strategy (\`amnt\`, \`name\`, \`enabled\`,
+\`multiEntry\`, \`lockPcnt\`, \`minPcnt\`, \`minGain\`, \`whitelist\`, \`blacklist\`, \`warmUpMs\`), \`false\` for one
+the strategy declares itself. Base properties are valid sweep and execute keys like any other, so the
+list is not filtered: this lets a client show only what the strategy declared. A strategy that
+declares a property under the name of a base one replaces it, and the entry is then the strategy's own
+(\`false\`, with its description and default).
+
+Absent for a strategy registered before this field existed, and then it says nothing about the origin
+of the entry: registering the same source again gives the same \`strategyId\` and a compilation that has it.
+`,
+      example: false,
+    },
+    type: {
+      type: "string",
+      enum: ["int", "long", "double", "boolean", "string"],
+      description: `The type of the value, for a client that has to normalise one (the axis of a sweep): \`int\`,
+\`long\`, \`double\` (any number with a fraction), \`boolean\` or \`string\`. Absent when the property
+is of any other type, and for a strategy registered before this field existed: registering the
+same source again fills it in.
+`,
+      example: "int",
+    },
     min: {
       type: "number",
       format: "double",
@@ -2641,6 +2670,21 @@ re-registering the source fills it in.
         enum: ["Ticker", "KLine", "FundingRate"],
       },
       example: ["Ticker"],
+    },
+    declaredProperties: {
+      type: "array",
+      description: `The property names a sweep or an execute param map accepts for this strategy: the list
+\`POST /strategy\` answered with when it was registered, read off the latest compilation.
+Best-effort, not exhaustive: see \`DeclaredProperty\`.
+
+**Absent is not "declares nothing".** Every strategy carries the engine's base properties
+(\`amnt\`, \`enabled\`, ...), so the list is never empty; absent means nothing was recorded for
+that compilation (one made before the list was kept), and registering the same source again
+gives the same \`strategyId\` and a compilation that has it. \`GET /strategies\` does not carry it.
+`,
+      items: {
+        $ref: "#/components/schemas/DeclaredProperty",
+      },
     },
     validatedAt: {
       type: "string",
@@ -3925,12 +3969,20 @@ export const LiveAttachmentSchema = {
     reason: {
       type: "string",
       description:
-        "Why it is `DETACHED` or `REFUSED`, when there is something to say: `OWNER` (you detached it), `REFUSED` (the platform refused it), `POOL_GONE` (a `dex` pool stopped being followed), `CAPACITY` (the platform has no room to follow it), `STRATEGY` (the strategy asked for it) or `NO_DATA` (an instrument of a centralized exchange that the platform does not capture sent nothing for five minutes). The set may grow.",
+        "Why it is `DETACHED` or `REFUSED`, when there is something to say: `OWNER` (you detached it), `REFUSED` (the platform refused it), `POOL_GONE` (a `dex` pool stopped being followed), `CAPACITY` (the platform has no room to follow it), `STRATEGY` (the strategy asked for it) or `NO_DATA` (the platform has had no data for the source for a while: an instrument of a centralized exchange that it does not capture, or a `dex` pool or token whose data does not arrive). The set may grow.",
     },
     message: {
       type: "string",
       description:
         "A sentence saying more about a `REFUSED` attachment. Do not parse it.",
+    },
+    data: {
+      type: "object",
+      additionalProperties: {
+        type: "string",
+      },
+      description:
+        "What the notice that made this attachment carried in its `data`, as text, the same keys and values the strategy reads in `onAttach`. Absent for an attachment that does not come from a notice and for a notice that carried none.",
     },
     createdAtMs: {
       type: "integer",
@@ -3941,6 +3993,17 @@ export const LiveAttachmentSchema = {
       format: "int64",
       description:
         "Epoch milliseconds, when the last change to this attachment takes effect.",
+    },
+    transitions: {
+      type: "array",
+      description: `Every change of this attachment, oldest first: each new \`state\`, or the same state with a new \`reason\` or
+\`message\`, and when it happened. So for a source the run let go you can tell since when it was read, and
+read the \`message\` of an earlier refusal. An attachment made before this was kept has one entry, its state
+at that time.
+`,
+      items: {
+        $ref: "#/components/schemas/LiveAttachmentTransition",
+      },
     },
   },
 } as const;
@@ -4094,7 +4157,7 @@ in; \`accounts\` is returned when the request gave it.
       exclusiveMinimum: 0,
       maximum: 100,
       description:
-        "Share of the account's free balance each entry locks, in percent. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).",
+        "Share of the account's funds each entry locks, in percent, never more than the balance that is free. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).",
     },
     output: {
       type: "string",
@@ -4565,6 +4628,244 @@ is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place.
       format: "int64",
       description: "Epoch milliseconds.",
     },
+    names: {
+      type: "object",
+      description:
+        "The `name` that a signal-channel notice gave each instrument the run reads now, by instrument (for a pool, its address). Absent when none did.",
+      additionalProperties: {
+        type: "string",
+      },
+      example: {
+        "6dj3sdaTj7gzgXWapj7WTtbBizzxfT4C5npTBvqppump": "Example token",
+      },
+    },
+  },
+} as const;
+
+export const LiveAttachmentTransitionSchema = {
+  type: "object",
+  required: ["state", "atMs"],
+  properties: {
+    state: {
+      type: "string",
+    },
+    atMs: {
+      type: "integer",
+      format: "int64",
+    },
+    reason: {
+      type: "string",
+    },
+    message: {
+      type: "string",
+    },
+  },
+} as const;
+
+export const LiveInstrumentSourceSchema = {
+  type: "object",
+  properties: {
+    venueType: {
+      type: "string",
+    },
+    exchange: {
+      type: "string",
+    },
+    segment: {
+      type: "string",
+    },
+    type: {
+      type: "string",
+    },
+  },
+} as const;
+
+export const LiveInstrumentAttachmentSchema = {
+  type: "object",
+  description:
+    "Its latest attachment (see `LiveAttachment`, whose `transitions` say more).",
+  properties: {
+    attachmentId: {
+      type: "string",
+    },
+    state: {
+      type: "string",
+    },
+    reason: {
+      type: "string",
+    },
+    message: {
+      type: "string",
+    },
+    createdAtMs: {
+      type: "integer",
+      format: "int64",
+    },
+    effectiveAtMs: {
+      type: "integer",
+      format: "int64",
+    },
+  },
+} as const;
+
+export const LiveInstrumentPaperSchema = {
+  type: "object",
+  description: "What the run's paper trading closed in it.",
+  properties: {
+    trades: {
+      type: "integer",
+    },
+    wins: {
+      type: "integer",
+    },
+    pnl: {
+      type: "number",
+    },
+  },
+} as const;
+
+export const LiveTradeInstrumentSchema = {
+  type: "object",
+  required: ["symbol"],
+  properties: {
+    symbol: {
+      type: "string",
+    },
+    id: {
+      type: "string",
+      description: "For a pool, its address, when the run's sources name it.",
+    },
+  },
+} as const;
+
+export const LiveInstrumentSchema = {
+  type: "object",
+  required: ["id", "source"],
+  properties: {
+    id: {
+      type: "string",
+      description:
+        "The instrument as the run's source names it (for a pool, its address).",
+    },
+    symbol: {
+      type: "string",
+      description: "Its symbol, as signals and trades carry it, when known.",
+    },
+    name: {
+      type: "string",
+      description: "The `name` the notice that attached it gave it.",
+    },
+    source: {
+      $ref: "#/components/schemas/LiveInstrumentSource",
+    },
+    attachment: {
+      $ref: "#/components/schemas/LiveInstrumentAttachment",
+    },
+    firstSignalAtMs: {
+      type: "integer",
+      format: "int64",
+      description:
+        "When the oldest of its signals still retained was produced, in the stage the run is in.",
+    },
+    lastSignalAtMs: {
+      type: "integer",
+      format: "int64",
+      description: "When the newest was produced.",
+    },
+    paper: {
+      $ref: "#/components/schemas/LiveInstrumentPaper",
+    },
+  },
+} as const;
+
+export const LiveInstrumentPageSchema = {
+  type: "object",
+  required: ["instruments"],
+  properties: {
+    instruments: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LiveInstrument",
+      },
+    },
+    _links: {
+      $ref: "#/components/schemas/PublicLiveListLinks",
+    },
+  },
+} as const;
+
+export const LiveTradeSchema = {
+  type: "object",
+  required: [
+    "tradeId",
+    "account",
+    "instrument",
+    "side",
+    "closedAtMs",
+    "enterAmount",
+    "exitAmount",
+    "pnl",
+  ],
+  description: "A trade the run's paper trading closed.",
+  properties: {
+    tradeId: {
+      type: "string",
+    },
+    account: {
+      type: "string",
+      description:
+        "The paper account it belongs to (see `GET /live/{runId}/paper`).",
+    },
+    instrument: {
+      $ref: "#/components/schemas/LiveTradeInstrument",
+    },
+    side: {
+      type: "string",
+      description: `\`long\` or \`short\`.`,
+    },
+    openedAtMs: {
+      type: "integer",
+      format: "int64",
+    },
+    closedAtMs: {
+      type: "integer",
+      format: "int64",
+    },
+    heldMs: {
+      type: "integer",
+      format: "int64",
+    },
+    enterAmount: {
+      type: "number",
+      description: "What went in, in the account's currency.",
+    },
+    exitAmount: {
+      type: "number",
+      description: "What came out, in the account's currency.",
+    },
+    pnl: {
+      type: "number",
+    },
+    gainPct: {
+      type: "number",
+      description: `\`pnl\` as a percent of \`enterAmount\`.`,
+    },
+  },
+} as const;
+
+export const LiveTradePageSchema = {
+  type: "object",
+  required: ["trades"],
+  properties: {
+    trades: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LiveTrade",
+      },
+    },
+    _links: {
+      $ref: "#/components/schemas/PublicLiveListLinks",
+    },
   },
 } as const;
 
@@ -4653,7 +4954,7 @@ export const PublicLiveNextLinkSchema = {
 export const LiveSignalPageSchema = {
   type: "object",
   required: ["signals"],
-  description: "One page of a run's recorded signals, oldest first.",
+  description: "One page of a run's recorded signals, in the requested order.",
   properties: {
     signals: {
       type: "array",
@@ -4665,7 +4966,7 @@ export const LiveSignalPageSchema = {
       type: "integer",
       format: "int64",
       description:
-        "The oldest moment this run's signals can still be read from. Absent when the run has produced nothing yet. It moves forward over time as older signals are discarded, so a `sinceMs` earlier than this is served from here instead.",
+        "The oldest moment this run's signals can still be read from. Absent while nothing is retained yet. It moves forward over time as older signals are discarded, so a `sinceMs` earlier than this is served from here instead.",
     },
     _links: {
       $ref: "#/components/schemas/PublicLiveListLinks",
@@ -5389,7 +5690,7 @@ export const SignalNoticeRequestSchema = {
       minLength: 1,
       maxLength: 64,
       description:
-        "A string of yours. Sending the same `ref` to the same channel answers the notice it already made.",
+        "A string of yours that names the alert, not the instrument (`source` says which). Sending the same `ref` to the same channel while the notice it made has not expired answers that notice; once it has expired, the same `ref` makes a new notice.",
     },
     expiresIn: {
       type: "integer",
@@ -5406,9 +5707,9 @@ export const SignalNoticeRequestSchema = {
         minLength: 1,
         maxLength: 256,
       },
-      maxProperties: 16,
+      maxProperties: 32,
       description:
-        "Anything else you want subscribers to read with the notice, as text: up to 16 entries, each key lower case (letters, digits, `_`, parts separated by `.`, up to 64 characters) and each value 1 to 256 characters with no control characters. It is shown with the delivery; it does not reach the strategy.",
+        "Anything else you want subscribers to read with the notice, as text: up to 32 entries, each key lower case (letters, digits, `_`, parts separated by `.`, up to 64 characters) and each value 1 to 256 characters with no control characters. It is shown with the delivery, and the strategy of the run the notice feeds reads it in `onAttach` (see the Signals guide).",
     },
   },
 } as const;
@@ -5840,6 +6141,20 @@ export const SignalDeliverySchema = {
     runId: {
       type: "string",
       description: "The run the delivery is for.",
+    },
+    subscriptionId: {
+      type: "string",
+      description:
+        "The subscription it came through. In `GET /live/{runId}/deliveries`.",
+    },
+    channelId: {
+      type: "string",
+      description:
+        "The channel it came from. In `GET /live/{runId}/deliveries`.",
+    },
+    channelName: {
+      type: "string",
+      description: "That channel's name. In `GET /live/{runId}/deliveries`.",
     },
     source: {
       description: "The notice's instrument. Present from `dueAtMs` on.",

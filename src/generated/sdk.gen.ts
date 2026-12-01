@@ -163,6 +163,15 @@ import type {
   GetLiveRunSignalsData,
   GetLiveRunSignalsResponse,
   GetLiveRunSignalsError,
+  ListLiveRunDeliveriesData,
+  ListLiveRunDeliveriesResponse,
+  ListLiveRunDeliveriesError,
+  ListLiveRunInstrumentsData,
+  ListLiveRunInstrumentsResponse,
+  ListLiveRunInstrumentsError,
+  ListLiveRunTradesData,
+  ListLiveRunTradesResponse,
+  ListLiveRunTradesError,
   GetLiveRunPaperData,
   GetLiveRunPaperResponse,
   GetLiveRunPaperError,
@@ -1928,6 +1937,10 @@ export const listPublicLive = <ThrowOnError extends boolean = false>(
  * the run and does not move `updatedAtMs`. A run that is public is reachable by others through
  * `GET /live/public`, never through this route.
  *
+ * **Polling it costs nothing when nothing changed.** The answer carries an `ETag`. Send it back
+ * in `If-None-Match` and the answer is `304` with no body for as long as the run reads the
+ * same; any change to what this route answers gives a new tag.
+ *
  */
 export const getLiveRun = <ThrowOnError extends boolean = false>(
   options: Options<GetLiveRunData, ThrowOnError>
@@ -2207,10 +2220,28 @@ export const rotateLiveStream = <ThrowOnError extends boolean = false>(
  *
  * **The available window moves.** Signals are kept for a limited span, and the oldest are
  * continuously discarded as new ones arrive, so how far back you can read is not a fixed
- * number of hours: on a busy run it can be a good deal shorter. Every response carries
- * `availableSinceMs`, the oldest moment that can still be answered for. Asking for a
- * `sinceMs` older than that is not an error — you get everything from `availableSinceMs`
- * onwards, and that field tells you it happened.
+ * number of hours: on a busy run it can be a good deal shorter. A response carries
+ * `availableSinceMs`, the oldest moment that can still be answered for, as soon as anything is
+ * retained (it is absent before that). Asking for a `sinceMs` older than that is not an error
+ * — you get everything from `availableSinceMs` onwards, and that field tells you it happened.
+ *
+ * **A read answers with what is there.** It does not wait until `limit` signals exist, so a
+ * page can be short, and `_links.next` is present whenever there may be more.
+ * When the run is running and has nothing to show yet, the answer may be held for a moment so
+ * that a signal arriving right then is not missed: it comes back as soon as one does, or empty
+ * if none arrived. That hold is the server's and a request cannot lengthen it. A run that is
+ * not running (stopped, failed, waiting for a source, still starting) is answered at once.
+ * An empty answer is not a reason to ask again immediately: keep a pause of your own between
+ * reads when you follow a run.
+ *
+ * **Newest first.** `order=desc` returns the newest signals first, and its `_links.next` goes
+ * back in time: the next page holds the signals before the oldest of this one. It answers with
+ * what is there, without holding. `sinceMs` is then how far back to go.
+ *
+ * **Filters checked signal by signal.** `instrumentId` (the `instrument.id` a signal carries,
+ * a pool's address) and `kind` are checked on each signal. When few of the signals read match,
+ * a page can come back short, or empty, and still carry `_links.next`: follow it to keep
+ * reading from where it stopped.
  *
  * **A cursor can expire, and on a busy run it expires quickly.** If the position a cursor
  * points at has since been discarded, the next page answers `410` rather than silently
@@ -2237,6 +2268,89 @@ export const getLiveRunSignals = <ThrowOnError extends boolean = false>(
       },
     ],
     url: "/live/{runId}/signals",
+    ...options,
+  });
+};
+
+/**
+ * List what a run of yours received
+ * Every notice due to this run, across every subscription and channel that feeds it, most recent first, with
+ * what its delivery did and the `subscriptionId`, `channelId` and `channelName` it came through. Each delivery is
+ * read as in `GET /signals/subscriptions/{subscriptionId}/deliveries`: the same statuses and reasons, and the
+ * notice's `source` and `data` from `dueAtMs` on. Readable by the run's owner only, whatever its visibility.
+ *
+ */
+export const listLiveRunDeliveries = <ThrowOnError extends boolean = false>(
+  options: Options<ListLiveRunDeliveriesData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    ListLiveRunDeliveriesResponse,
+    ListLiveRunDeliveriesError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/deliveries",
+    ...options,
+  });
+};
+
+/**
+ * List the instruments a run of yours reads or has read
+ * One entry per instrument the run reads or has read, those it reads now first, then the most recent first. Each
+ * brings together what is known of it: its `symbol`, the `name` a signal-channel notice gave it, its `source`, how
+ * its latest attachment stands (`attachment`), when the oldest and the newest of its signals still retained were
+ * produced (`firstSignalAtMs`, `lastSignalAtMs`; absent when none are) and, for a paper run, what was closed in it
+ * (`paper`). The run's owner only.
+ *
+ */
+export const listLiveRunInstruments = <ThrowOnError extends boolean = false>(
+  options: Options<ListLiveRunInstrumentsData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    ListLiveRunInstrumentsResponse,
+    ListLiveRunInstrumentsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/instruments",
+    ...options,
+  });
+};
+
+/**
+ * List the trades a paper run closed
+ * The trades the run's paper trading closed, newest first, kept with the run: unlike its signals, they are not
+ * discarded as time goes by. Each says its account, its instrument (`symbol`, and `id` for a pool, its address,
+ * when the run's sources name it), when it was opened and closed and for how long it was held, what went in
+ * and came out, the PnL and the gain as a percent of what went in. The positions still open are in
+ * `GET /live/{runId}/paper`. Read by whoever may read the run's paper trading.
+ *
+ */
+export const listLiveRunTrades = <ThrowOnError extends boolean = false>(
+  options: Options<ListLiveRunTradesData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    ListLiveRunTradesResponse,
+    ListLiveRunTradesError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/trades",
     ...options,
   });
 };
@@ -2591,9 +2705,13 @@ export const listSignalNotices = <ThrowOnError extends boolean = false>(
  * "Attaching and detaching a source" in the Live execution guide). Owner only.
  *
  * `source` names the instrument: a pair of a centralized exchange, or one pool. How the run reads it (`ticker` or
- * `kline`, and its warm-up) is said for each run that a subscription feeds. `ref` is a string of yours, up to 64 characters:
- * sending the same `ref` to the same channel answers the notice it already made instead of making another one, so
- * a retried request or a repeated alert is safe, and it does not count against the rate of the channel.
+ * `kline`, and its warm-up) is said for each run that a subscription feeds. For a pool of a `solana` token, `instruments`
+ * holds the token's mint, not the address of a pool. `ref` is a string of yours, up to 64 characters, that names the alert,
+ * not the instrument (the instrument is `source`'s): sending the same `ref` to the same channel while the notice it made
+ * is still worth acting on, before its `expiresAtMs`, answers that notice instead of making another one, so a retried
+ * request or a repeated alert is safe, and it does not count against the rate of the channel. Once that notice has
+ * expired the same `ref` makes a new notice, which counts against the rate like any other: an alert about the same
+ * instrument a while later is not swallowed.
  * `expiresIn` is how long the notice is worth acting on: a delivery not made by then is `EXPIRED`.
  *
  * The `202` is the acceptance: `deliveries` is how many runs it goes to. What each delivery did is read
@@ -2794,6 +2912,13 @@ export const listSignalSubscriptions = <ThrowOnError extends boolean = false>(
  * A code is used once. Sending the same code again yourself answers the subscription it gave you (`200`), so a
  * retried request is safe; a code someone else redeemed is `409` with `reason: CODE_USED`.
  *
+ * You hold one subscription to a channel at a time. A code of a channel you already subscribe to is `409` with
+ * `reason: ALREADY_SUBSCRIBED`, and the code is **not used**: renew that subscription with a code of its own offer
+ * (`POST /signals/subscriptions/{subscriptionId}/renew`), or cancel it first to subscribe with another offer. An
+ * expired subscription still holds the channel, because renewing it is what it is for (it does not count against
+ * your plan's limit, which is a different count); one you cancelled, or that was revoked, does not hold it. It is
+ * checked before your plan's limit.
+ *
  */
 export const redeemSignalCode = <ThrowOnError extends boolean = false>(
   options: Options<RedeemSignalCodeData, ThrowOnError>
@@ -2871,7 +2996,8 @@ export const getSignalSubscription = <ThrowOnError extends boolean = false>(
  * Renews the subscription with another code of **the same offer**: its expiry moves by the offer's duration, from
  * its current expiry or, if it has already expired, from now. An expired subscription resumes with the runs it
  * fed, and counts against your plan again. The same code sent again to the same subscription answers it
- * unchanged.
+ * unchanged. A code of another offer of the channel cannot renew it (`reason: OTHER_OFFER`); to move to that
+ * offer, cancel the subscription and redeem the code.
  *
  */
 export const renewSignalSubscription = <ThrowOnError extends boolean = false>(

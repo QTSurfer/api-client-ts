@@ -92,8 +92,8 @@ pluggable token stores so callers don't reinvent that plumbing.
 
 All operations are exported as standalone functions; every operation accepts an `Options` object and returns `{ data, error, response }`.
 
-The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 78 operations**
-the spec declares are exported. The rows below describe **spec version 0.128.70**, which is versioned
+The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 81 operations**
+the spec declares are exported. The rows below describe **spec version 0.128.81**, which is versioned
 independently of this package.
 
 | Function | Method | Path | Purpose |
@@ -142,7 +142,7 @@ independently of this package.
 | `stopLive` | DELETE | `/strategy/{strategyId}/live` | Request a strategy's active live run to stop |
 | `listLive` | GET | `/live` | Page all live runs owned by the authenticated account |
 | `listPublicLive` | GET | `/live/public` | Page publicly visible live runs |
-| `getLiveRun` | GET | `/live/{runId}` | Read one owned run by its id, including its latest stats and last-change time |
+| `getLiveRun` | GET | `/live/{runId}` | Read one owned run by its id, including its latest stats and last-change time. Supports conditional reads with `If-None-Match` |
 | `updateLive` | PATCH | `/live/{runId}` | Change a run's visibility, name, or description |
 | `updateLiveParams` | PUT | `/live/{runId}/params` | Change parameters while a run stays active |
 | `rotateLiveStream` | POST | `/live/{runId}/stream` | Replace a run's stream URL and retire the old one |
@@ -150,7 +150,10 @@ independently of this package.
 | `sendLiveCommand` | POST | `/live/{runId}/commands` | Send a command to a running strategy without restarting it |
 | `attachLiveSource` | POST | `/live/{runId}/attachments` | Attach a market-data source to a waiting or running live run |
 | `detachLiveSource` | DELETE | `/live/{runId}/attachments/{attachmentId}` | Detach a source without stopping the live run |
-| `getLiveRunSignals` | GET | `/live/{runId}/signals` | Page retained signals by time, instrument, or signal type (`paper` items only when output is `mix`) |
+| `getLiveRunSignals` | GET | `/live/{runId}/signals` | Page retained signals in either order and filter by instrument or instrument ID, signal type, and kind |
+| `listLiveRunDeliveries` | GET | `/live/{runId}/deliveries` | Page a run's deliveries across its signal subscriptions |
+| `listLiveRunInstruments` | GET | `/live/{runId}/instruments` | Page a run's current and past instruments with attachment and paper-trading summaries |
+| `listLiveRunTrades` | GET | `/live/{runId}/trades` | Page closed paper trades, newest first |
 | `getLiveRunPaper` | GET | `/live/{runId}/paper` | Read simulated accounts, open positions, equity, and KPIs for a paper-trading run |
 | `getLiveRunPaperEquity` | GET | `/live/{runId}/paper/equity` | Read a paper account equity or instrument PnL curve with shaping and paging options |
 | `mintLiveConnectionToken` | POST | `/live/token` | Mint a short-lived Centrifugo connection token |
@@ -176,6 +179,11 @@ independently of this package.
 | `stopFeedingSignalSubscriptionRun` | DELETE | `/signals/subscriptions/{subscriptionId}/runs/{runId}` | Stop feeding a run from a subscription |
 | `listSignalDeliveries` | GET | `/signals/subscriptions/{subscriptionId}/deliveries` | List what a subscription of yours received |
 | `publishSignalNoticeByHook` | POST | `/signals/hook/{hookKey}` | Publish a notice through a channel's webhook address |
+
+For a conditional run read, pass the previous response's `ETag` as
+`headers: { 'If-None-Match': etag }` to `getLiveRun()`. With the default
+`throwOnError: false`, check `response.status === 304` before using the payload and keep the
+previous run data when the response has no body.
 
 All generated types (`Exchange`, `InstrumentDetail`, `BacktestJobResult`, `PrepareJobState`, `ResultMap`, `AuthTokenRejected`, `LiveRunStats`, `LiveRunDetail`, `LiveAttachment`, `LiveAttachmentAccepted`, `AttachLiveSourceRequest`, `LiveRunWithStream`, `LiveStreamUrl`, `LiveStreamRevoked`, `LivePaper`, `LivePaperAccount`, `LivePaperEquityCurve`, `SendLiveCommandRequest`, `LiveCommandResult`, etc.) are re-exported from the root.
 
