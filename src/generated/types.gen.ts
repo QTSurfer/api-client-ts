@@ -368,6 +368,10 @@ export type Account = {
    */
   maxCollections?: number;
   /**
+   * How old, in seconds, an exchange listing event has to be before your plan shows it in `GET /listings/{exchangeId}`. `0` shows an event at once. It depends on your plan and may change. See the **[exchange listings guide](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/exchange_listings.md)**.
+   */
+  listingDelaySeconds?: number;
+  /**
    * Maximum size, in bytes, of a single dataset version as stored, that is the `bytes` of its ready version. For a CSV upload that is the converted file, not the file you upload, so estimate from the number of rows. The Datasets guide has the details.
    */
   maxDatasetBytes: number;
@@ -379,6 +383,10 @@ export type Account = {
    *
    */
   maxTotalStorageBytes: number;
+  /**
+   * Maximum number of instruments one live run may read at once on your plan. Starting or attaching past it is refused, with a message that names the number. Absent when your plan sets no cap.
+   */
+  maxLiveInstrumentsPerRun?: number;
   _links: AccountLinks;
 };
 
@@ -412,7 +420,7 @@ export type AccountUsage = {
    */
   datasetBytesUsed: number;
   /**
-   * Recorded strategy-execution signal uploads.
+   * Recorded signal uploads, of strategy executions and of attachments of live runs.
    */
   signalsUsed: number;
   /**
@@ -531,6 +539,59 @@ export type CoverageWindow = {
    * If the instrument stopped producing this data type (delisted/inactive), the timestamp it went inactive. Optional — omitted while the instrument is active.
    */
   inactiveSince?: string;
+};
+
+/**
+ * One page of an exchange's listing events, newest first, held back by the delay of your plan.
+ */
+export type ExchangeListingPage = {
+  events: Array<ExchangeListingEvent>;
+  /**
+   * How old, in seconds, an event has to be before your plan shows it. `0` shows an event at once.
+   */
+  delaySeconds: number;
+  /**
+   * The last moment, epoch ms, an event may have to be in this answer, which is now less `delaySeconds`. An event of exactly that moment is in it.
+   */
+  visibleUntilMs: number;
+  _links?: PublicLiveListLinks;
+};
+
+/**
+ * One thing that happened to an instrument of an exchange.
+ */
+export type ExchangeListingEvent = {
+  exchange: string;
+  segment: "spot" | "futures";
+  /**
+   * The symbol the exchange gives the instrument, as it reports it.
+   */
+  symbol: string;
+  base: string;
+  quote: string;
+  /**
+   * `listed`: first seen in the exchange's list. `trading`: first seen open for trading. `halted`: stopped
+   * trading. `resumed`: trading again. `removed`: no longer in the exchange's list. An instrument seen already
+   * open has a `listed` and a `trading` event at the same moment.
+   *
+   */
+  kind: "listed" | "trading" | "halted" | "resumed" | "removed";
+  /**
+   * When the platform saw it, epoch ms. A `historical` event has no sighting: its `atMs` is the open time of the instrument's first candle.
+   */
+  atMs: number;
+  /**
+   * How far from `atMs` it may really have happened: up to this much earlier for a `detected` event, up to this much later for a `historical` one. Absent when not known.
+   */
+  precisionMs?: number;
+  /**
+   * On `listed` and `trading`, whether no other instrument of the base asset had been listed before. Absent when not known.
+   */
+  newBase?: boolean;
+  /**
+   * `detected`: the platform saw it happen. `historical`: taken from the exchange's past, with no sighting of its own.
+   */
+  origin: "detected" | "historical";
 };
 
 /**
@@ -836,6 +897,38 @@ export type SweepBaseConfig = {
    * Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. Omitted, a backtest sizes every entry with everything available.
    */
   percentAmountToLock?: number;
+  emulator?: ExecutionEmulator;
+};
+
+/**
+ * How the orders of a backtest are filled. Omit it to keep the default execution: a fill at
+ * the signal price with the fee rates of `baseConfig`. Accepted by `executeSweep` (walk-forward
+ * included) and by the `paper` block of a live run; `execute` refuses it with `400`.
+ *
+ * - `classic`: the default execution with a choice of fee model and slippage.
+ * - `amm`: orders are priced against a DEX pool, so their size moves the price they get. The
+ * pool's own fees apply and are charged in the quote asset: leave `feeRate`, `buyFeeRate`,
+ * `sellFeeRate` and `feeLeg` out (a rate other than the default, or `feeLeg: BASE`, is `400`;
+ * the default values are accepted and have no effect).
+ * - `auto`: picks one from the kind of venue. `venue: cex` is `classic`; `venue: dex` with a
+ * `protocol` is `amm` for that pool, and the rules of `amm` apply.
+ *
+ * An unknown kind, an unknown parameter or a value out of range is `400` naming it, before
+ * anything runs. Amounts in `amm` parameters are in the quote asset (SOL) and whole tokens.
+ * See the sweep guide for every parameter and its default.
+ *
+ */
+export type ExecutionEmulator = {
+  /**
+   * `classic`, `amm` or `auto`.
+   */
+  kind: string;
+  /**
+   * The parameters of that kind. Omitted ones take their defaults.
+   */
+  params?: {
+    [key: string]: unknown;
+  };
 };
 
 export type ExecuteSweepRequest = {
@@ -969,7 +1062,7 @@ export type SweepProgress = {
    */
   stalledSeconds?: number;
   /**
-   * Rough seconds remaining, extrapolated from the rate observed so far and assuming nothing else competes for capacity. It can run long when a sweep spent part of its life waiting to be retried, since that wait dilutes the observed rate. **Omitted, never zero, when it cannot be computed**: a sweep with nothing finished yet has no rate to extrapolate from, and a zero would read as "about to finish". Excludes queue wait entirely; `retrying` and `stalledSeconds` are where that shows up.
+   * Rough seconds remaining, extrapolated from the rate observed so far and assuming nothing else competes for capacity. It is an estimate, not a countdown: it can be short as well as long, most of all on its first figure and in the last seconds, and it can run long when a sweep spent part of its life waiting to be retried. **Omitted, never zero, when it cannot be computed**: early in a run there is no rate to extrapolate from yet, and a zero would read as "about to finish". Excludes queue wait entirely; `retrying` and `stalledSeconds` are where that shows up.
    */
   etaSeconds?: number;
 };
@@ -1021,9 +1114,58 @@ export type SweepRunRow = {
    * Same units as `winRate` on the single-run result — a fraction, 0.0-1.0 (a rate, not a percent).
    */
   winRate: number;
+  /**
+   * Sum of the PnL of the winning trades (PnL above zero).
+   */
+  grossProfit?: number;
+  /**
+   * Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.
+   */
+  grossLoss?: number;
+  /**
+   * `grossProfit` over the winning trades. Absent when no trade won.
+   */
+  averageWin?: number;
+  /**
+   * `grossLoss` over the losing trades, trades of zero included. Absent when no trade lost.
+   */
+  averageLoss?: number;
+  /**
+   * `averageWin` over `averageLoss`. Absent when either is absent or `grossLoss` is 0.
+   */
+  payoffRatio?: number;
+  /**
+   * `grossProfit` over `grossLoss`; 0 when every trade lost. Absent when `grossLoss` is 0 (nothing was lost).
+   */
+  profitFactor?: number;
+  /**
+   * Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.
+   */
+  expectancy?: number;
+  /**
+   * `pnl` over `the maximum absolute drawdown`. Absent when the equity never fell.
+   */
+  recoveryFactor?: number;
   belowTradeFloor: boolean;
   aborted: boolean;
   runtimeMs: number;
+  /**
+   * The orders the simulated venue refused during this run, one entry per reason. Present only when it refused some: a vector with no trades whose row carries no `refusedOrders` chose not to trade, and one that carries it had its orders refused (an `amm` buy at a price the pool does not admit, for one). A refused order trades nothing and pays no fee here.
+   */
+  refusedOrders?: Array<{
+    /**
+     * The reason the venue gave, such as `VENUE_REJECTED` or `INSUFFICIENT_FUNDS`.
+     */
+    reason: string;
+    /**
+     * How many orders were refused for that reason.
+     */
+    count: number;
+    /**
+     * What the venue said about the first of them, for a person to read. Absent when it said nothing.
+     */
+    firstDetail?: string;
+  }>;
   /**
    * Present whenever this trial actually has a curve — which is any completed run of a sweep that requested curves at all (`equityCurve.mode` `topN`/`topPct`), not only the ranked winners. Absent, not null, when there is genuinely nothing: the run aborted, it made no trades, or the sweep never retained curves (`mode` `auto`/`none`).
    * Selection decides how the curve travels, not whether it exists. A row may carry `url` alone, or `url` together with the points inline.
@@ -1102,6 +1244,14 @@ export type ExecuteSweepResult = {
   status: "RUNNING" | "COMPLETED" | "PARTIAL" | "CANCELLED";
   objective: "sharpe" | "sortino" | "pnl" | "maxdd";
   order: "ranked" | "natural";
+  /**
+   * The execution emulator the sweep's runs traded on, with its defaults filled in; for
+   * `auto`, the one it picked. Present only for a sweep that asked for one, from the moment
+   * its first run has finished. Sending it back as `baseConfig.emulator` repeats the
+   * execution.
+   *
+   */
+  emulator?: ExecutionEmulator;
   /**
    * Which ordering was actually applied, which is not always the one requested: a sweep with no stored parameter grid cannot be plateau-ranked and falls back to `raw`. Always `raw` when `order=natural`.
    */
@@ -1205,7 +1355,8 @@ export type WalkForwardFold = {
 
 /**
  * Response returned by async endpoints (`202 Accepted`). The `jobId` is deterministic for the
- * same input parameters — repeated calls with identical params return the same id.
+ * same input parameters — repeated calls with identical params return the same id. The id of
+ * a backtest or a sweep also changes when the platform's engine does.
  *
  */
 export type AcceptedJob = {
@@ -1316,9 +1467,45 @@ export type ResultMap = {
    */
   maxDrawdownPercent?: number;
   /**
+   * Sum of the PnL of the winning trades (PnL above zero), in the output currency.
+   */
+  grossProfit?: number;
+  /**
+   * Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.
+   */
+  grossLoss?: number;
+  /**
+   * `grossProfit` over the winning trades. Absent when no trade won.
+   */
+  averageWin?: number;
+  /**
+   * `grossLoss` over the losing trades, trades of zero included. Absent when no trade lost.
+   */
+  averageLoss?: number;
+  /**
+   * `averageWin` over `averageLoss`. Absent when either is absent or `grossLoss` is 0.
+   */
+  payoffRatio?: number;
+  /**
+   * `grossProfit` over `grossLoss`; 0 when every trade lost. Absent when `grossLoss` is 0 (nothing was lost).
+   */
+  profitFactor?: number;
+  /**
+   * Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.
+   */
+  expectancy?: number;
+  /**
+   * `pnlTotal` over `maxDrawdown`. Absent when the equity never fell.
+   */
+  recoveryFactor?: number;
+  /**
    * Equity curve over the backtest. `points[0]` (or `timestamps[0]`/`equities[0]` in `SHORT` mode) is an anchor at the backtest `from` with `initialCapital`; the remaining points are one sample per emitted yield, in order. Use it to plot the strategy's running equity without re-deriving it from the yield history. Always inline for a plain backtest — never a pointer (`url`); that shape exists only for a sweep row's top-N winners.
    */
   equityCurve?: EquityCurveResult;
+  /**
+   * The execution emulator the run traded on, with every default filled in. Absent when the request named none. Sending it back as `baseConfig.emulator` repeats the execution.
+   */
+  emulator?: ExecutionEmulator;
   /**
    * The strategy properties this run was given, echoed back as sent. Absent when the request carried none, so its presence is what distinguishes a parameterised run from one at the declared defaults — a stored result cannot otherwise say which vector produced it, and this endpoint is meant to be called repeatedly over one prepare.
    */
@@ -2409,6 +2596,10 @@ export type AuthTokenError = {
  */
 export type LiveSource = {
   /**
+   * The emulator the attachment named for its paper account, with every default filled in. Absent when it named none; never in a source you send to start a run.
+   */
+  emulator?: ExecutionEmulator;
+  /**
    * Venue category. `cex` is a centralized exchange and `dex` is one pool on a decentralized exchange, which takes its own `exchange`, `segment`, `type` and `instruments` (see "Sources" in the Live execution guide). `cx` and `dx`, the spellings used before, are still read as `cex` and `dex`; the run always reports the new ones.
    */
   venueType: "cex" | "dex";
@@ -2466,6 +2657,22 @@ export type AttachLiveSourceRequest = {
    * A string of yours. Sending the same `ref` to the same run answers the attachment it already made instead of making another one.
    */
   ref?: string;
+  /**
+   * How the paper account of the instruments of this source fills its orders, the same
+   * object as `paper.emulator` of the run. It is for a run that started with
+   * `paper.accounts: instrument`, where each instrument has an account of its own, and
+   * `400` for any other: an account has one emulator, so with the accounts of a quote
+   * shared the emulator is the one of `paper`. A run with no `paper` refuses it too, and so
+   * does a pool emulator (`amm`, or `auto` with `venue: dex`) on a run whose `paper` sets
+   * fees of its own. Checked as `paper.emulator` is: an unknown kind or parameter is `400`
+   * naming it, and `{"kind": "auto"}` with no `venue` leaves the choice to the source.
+   *
+   * It wins over the `paper.emulator` of the run for those instruments; an attachment that
+   * names none leaves its account to the run. An attachment made by a signal-channel
+   * notice carries none.
+   *
+   */
+  emulator?: ExecutionEmulator;
   /**
    * For a `dex` pool. `true`: the strategy is told of the source, with the pair the pool's candles carry, when the pool delivers its first candle. `false`: it is told at once, with a stand-in instrument made of the pool's address and `<exchange>:<segment>`. A centralized exchange's source accepts the field and ignores it. See "The instrument of a pool" in the Live execution guide.
    */
@@ -2525,6 +2732,15 @@ export type LiveAttachment = {
    * Epoch milliseconds, when the last change to this attachment takes effect.
    */
   effectiveAtMs?: number;
+  signalsUpload?: LiveSignalsUpload;
+  /**
+   * The signals in the recording's files. Present with `signalsUpload` `Done` or `Skipped`.
+   */
+  signalCount?: number;
+  /**
+   * A sentence on why `signalsUpload` is `Failed` or `Skipped`. Do not parse it.
+   */
+  signalsUploadReason?: string;
   /**
    * Every change of this attachment, oldest first: each new `state`, or the same state with a new `reason` or
    * `message`, and when it happened. So for a source the run let go you can tell since when it was read, and
@@ -2574,6 +2790,14 @@ export type StartLiveRequest = {
    */
   stream?: boolean;
   /**
+   * Record the signals of each source you attach to this run into files you can download. Only for a run that
+   * waits, one started with no source: with a source in `sources` it is `400`, and so is anything other than
+   * `true` or `false`. It can be set **only when the run is started** and holds for every attachment of the
+   * run. See the "Live execution" guide, "Recording the signals of an attachment".
+   *
+   */
+  storeSignals?: boolean;
+  /**
    * How many seconds before the run's start to replay the market feed from, so the strategy's indicators and
    * windows have history when its first live tick arrives. `0` replays nothing: the run delivers its first
    * signal as soon as it is running, but its indicators start empty and the first bar of a window can be
@@ -2608,6 +2832,7 @@ export type StartLiveRequest = {
 /**
  * Paper trading for this run: the same economics as a backtest's `baseConfig` (same fields,
  * defaults and limits), plus `output` and `accounts`. An empty object takes every default.
+ * `emulator` takes the same object as a sweep's `baseConfig`.
  * By default each quote currency the run trades gets its own simulated account, opened with
  * `initialFunding` in that currency; with `accounts: instrument` each instrument gets one
  * instead. Accounts are never added together. As returned on a run, the block is
@@ -2648,6 +2873,39 @@ export type LivePaperConfig = {
    * How the run's accounts are split, fixed when it starts. `currency` (the default) is one shared account per quote currency: every instrument of a currency draws on the same balance, as on a venue with one wallet per asset. `instrument` is one isolated account per instrument, each a simulation of that instrument alone with its own `initialFunding`, which is what makes it comparable with a backtest of the instrument but less realistic, since a venue has one wallet per asset and not one per pair. It needs the instruments of the run named: a wildcard is refused, on every plan, at start and in every source attached afterwards.
    */
   accounts?: "currency" | "instrument";
+  /**
+   * How the paper accounts fill their orders, the same object a sweep takes in
+   * `baseConfig.emulator`. Every account of the run trades on its own instance of it, fixed
+   * when the run starts.
+   *
+   * The emulator is optional, and without one the platform decides, when each account
+   * opens, from what the run reads then. A run that reads Solana tokens through
+   * pump.fun's feed trades on `amm` with `pool: pumpCurve`, `graduation: continue` and
+   * `landing: immediate` (pump.fun's bonding curve, continuing as a PumpSwap pool if the
+   * curve completes, an order filled at once), because the size of an order moves the
+   * price it gets in a pool. Anything else keeps the default execution, a fill at the
+   * signal price with the fee rates above: an exchange, and a block that sets fees of its
+   * own. A run started with no source decides when its first source is attached.
+   *
+   * `{"kind": "auto"}` with no `venue` says the same, and its `params` are the pool's
+   * (`protocol` names the `pool`): they apply when the account is a pool's. Anything else
+   * you name is what runs, and `{"kind": "classic"}` asks for the default execution on a
+   * pool. Naming the emulator and its configuration is the way to be sure of what a run
+   * trades on. The block is returned as you sent it.
+   *
+   * An emulator that prices a pool (`amm`, or `auto` with `venue: dex`) charges its fees in
+   * the quote asset and brings its own: leave `feeRate`, `buyFeeRate`, `sellFeeRate` and
+   * `feeLeg` out (the default values are accepted and have no effect; any other rate, or
+   * `feeLeg: BASE`, is `400`). As returned on the run, a named emulator has every default
+   * filled in, `auto` with a `venue` as the kind it picked, and `feeLeg` is `QUOTE` for a
+   * pool.
+   *
+   * Unlike the default execution, an order of such an emulator fills on a later data point
+   * (its `landing` parameter), and an order the pool refuses is not reported: no fill and
+   * no trade.
+   *
+   */
+  emulator?: ExecutionEmulator;
 };
 
 export type UpdateLiveRequest = {
@@ -2708,14 +2966,15 @@ export type LiveRun = {
    * exceeding its resource allowance; the text says which limit) or one of a fixed set of sentences for
    * a `FAILED` run: the strategy cannot consume the source type the run was started with, the run's
    * definition was refused, the pool address of a `dex` run is not a pool of its protocol on its chain,
-   * the platform has no room to follow the pool of a `dex` run, the run could not start after several
+   * the platform has no room to follow the pool of a `dex` run or has no data of it, the run could not start after several
    * attempts, the strategy failed while processing data, the run lost its data feed, or the generic
    * `The run failed.`. The set may grow:
    * read an unrecognised sentence as a failure and do not parse it. A `FAILED` run usually stays
    * `desired: RUNNING` until you stop it, and counts as active (`409` on a new start, and toward your
    * live-run limit) until then; one that cannot run, and will not by waiting, because its strategy cannot
-   * consume its source type or because the pool of a `dex` run is not a pool or has no room to be followed,
-   * is stopped by the platform itself (`desired: STOPPED`), so it holds no place.
+   * consume its source type or because the pool of a `dex` run is not a pool, has no room to be followed or has no data,
+   * is stopped by the platform itself (`desired: STOPPED`), so it holds no place. A `dex` pool the platform
+   * will not follow does not normally fail the run: its attachment ends `DETACHED` and the run waits (`WAITING`).
    *
    */
   reason?: string;
@@ -2738,6 +2997,10 @@ export type LiveRun = {
    * Whether this run's signals are relayed over the WebSocket channel described in the "Live execution" guide. It is the value requested at start, in either stage.
    */
   relay: boolean;
+  /**
+   * `true` for a run started with `storeSignals`: each of its attachments records its signals. Absent otherwise.
+   */
+  storeSignals?: boolean;
   /**
    * Epoch milliseconds.
    */
@@ -2907,14 +3170,15 @@ export type LiveRunSummary = {
    * exceeding its resource allowance; the text says which limit) or one of a fixed set of sentences for
    * a `FAILED` run: the strategy cannot consume the source type the run was started with, the run's
    * definition was refused, the pool address of a `dex` run is not a pool of its protocol on its chain,
-   * the platform has no room to follow the pool of a `dex` run, the run could not start after several
+   * the platform has no room to follow the pool of a `dex` run or has no data of it, the run could not start after several
    * attempts, the strategy failed while processing data, the run lost its data feed, or the generic
    * `The run failed.`. The set may grow:
    * read an unrecognised sentence as a failure and do not parse it. A `FAILED` run usually stays
    * `desired: RUNNING` until you stop it, and counts as active (`409` on a new start, and toward your
    * live-run limit) until then; one that cannot run, and will not by waiting, because its strategy cannot
-   * consume its source type or because the pool of a `dex` run is not a pool or has no room to be followed,
-   * is stopped by the platform itself (`desired: STOPPED`), so it holds no place.
+   * consume its source type or because the pool of a `dex` run is not a pool, has no room to be followed or has no data,
+   * is stopped by the platform itself (`desired: STOPPED`), so it holds no place. A `dex` pool the platform
+   * will not follow does not normally fail the run: its attachment ends `DETACHED` and the run waits (`WAITING`).
    *
    */
   reason?: string;
@@ -2933,6 +3197,7 @@ export type LiveRunSummary = {
   names?: {
     [key: string]: string;
   };
+  paper?: LiveRunPaperFigure;
 };
 
 export type LiveAttachmentTransition = {
@@ -2940,6 +3205,40 @@ export type LiveAttachmentTransition = {
   atMs: number;
   reason?: string;
   message?: string;
+};
+
+/**
+ * How the recording of an attachment's signals ended, on a run started with `storeSignals`. Absent while the
+ * signals are still being recorded or the files written, and on a run that does not record.
+ * `Done`: the files hold the recording. `Failed`: it could not be stored. `Skipped`: there was nothing to record,
+ * or the recording was cut short because your storage was full, and then the files hold what had been recorded.
+ * `Deleted`: you deleted the files.
+ *
+ */
+export type LiveSignalsUpload = "Done" | "Failed" | "Skipped" | "Deleted";
+
+/**
+ * The recording of one attachment's signals.
+ */
+export type LiveAttachmentSignals = {
+  attachmentId: string;
+  signalsUpload?: LiveSignalsUpload;
+  /**
+   * The signals in the files. Present with `signalsUpload` `Done` or `Skipped`.
+   */
+  signalCount?: number;
+  /**
+   * A sentence on why `signalsUpload` is `Failed` or `Skipped`. Do not parse it.
+   */
+  signalsUploadReason?: string;
+  /**
+   * Where to download the events file, a Lastra file with every recorded signal that is not an `info`. Absent when there is none to download.
+   */
+  signalsEventsUrl?: string;
+  /**
+   * Where to download the series file, a Lastra file with the recorded `info` signals. Absent when there is none to download.
+   */
+  signalsSeriesUrl?: string;
 };
 
 export type LiveInstrumentSource = {
@@ -2959,6 +3258,15 @@ export type LiveInstrumentAttachment = {
   message?: string;
   createdAtMs?: number;
   effectiveAtMs?: number;
+  signalsUpload?: LiveSignalsUpload;
+  /**
+   * The signals in the recording's files. Present with `signalsUpload` `Done` or `Skipped`.
+   */
+  signalCount?: number;
+  /**
+   * A sentence on why `signalsUpload` is `Failed` or `Skipped`. Do not parse it.
+   */
+  signalsUploadReason?: string;
 };
 
 /**
@@ -3265,6 +3573,38 @@ export type LivePaperKpi = {
    * Percent (0-100 scale).
    */
   maxDrawdownPercent?: number;
+  /**
+   * Sum of the PnL of the winning trades (PnL above zero), in the output currency.
+   */
+  grossProfit?: number;
+  /**
+   * Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.
+   */
+  grossLoss?: number;
+  /**
+   * `grossProfit` over the winning trades. Absent when no trade won.
+   */
+  averageWin?: number;
+  /**
+   * `grossLoss` over the losing trades, trades of zero included. Absent when no trade lost.
+   */
+  averageLoss?: number;
+  /**
+   * `averageWin` over `averageLoss`. Absent when either is absent or `grossLoss` is 0.
+   */
+  payoffRatio?: number;
+  /**
+   * `grossProfit` over `grossLoss`; 0 when every trade lost. Absent when `grossLoss` is 0 (nothing was lost).
+   */
+  profitFactor?: number;
+  /**
+   * Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.
+   */
+  expectancy?: number;
+  /**
+   * `pnlTotal` over `maxDrawdown`. Absent when the equity never fell.
+   */
+  recoveryFactor?: number;
 };
 
 /**
@@ -3298,6 +3638,353 @@ export type LivePaperEquityCurve = EquityCurveResult & {
       href?: string;
     };
   };
+};
+
+/**
+ * Several instruments' curves read together, in the order asked.
+ */
+export type LivePaperEquityCurves = {
+  curves: Array<LivePaperEquityCurve>;
+};
+
+/**
+ * PnL over one window, counted back from the run's `asOfMs`.
+ */
+export type LivePaperWindow = {
+  /**
+   * Start of the window (market time, epoch ms).
+   */
+  fromMs: number;
+  /**
+   * Realised PnL of the trades closed in the window.
+   */
+  realisedPnl: number;
+  /**
+   * Trades closed in the window.
+   */
+  trades: number;
+  /**
+   * The total PnL now minus the total PnL at `fromMs` (an account's equity then minus its funding, nothing gained if it had not started; an instrument's realised PnL plus the change of its open position's value, as marked then). Absent while there is no value now.
+   */
+  totalPnl?: number;
+};
+
+/**
+ * One entry per window asked for with `windows`, by window.
+ */
+export type LivePaperWindows = {
+  [key: string]: LivePaperWindow;
+};
+
+/**
+ * One quote currency's total over the accounts it adds up. Amounts are added; ratios that do not add are given only for one shared account (`kpi`). The trade-outcome figures (`grossProfit` to `expectancy`) are computed on the closed trades of every account added, the ratios on the sums, never averaged.
+ */
+export type LivePaperTotal = {
+  currency: string;
+  accounts: number;
+  /**
+   * The accounts' `initialFunding` added.
+   */
+  capitalAllocated: number;
+  equity: number;
+  realisedPnl: number;
+  /**
+   * Absent while any account has no value.
+   */
+  unrealisedPnl?: number;
+  /**
+   * Absent while any account has no value.
+   */
+  totalPnl?: number;
+  /**
+   * `true` when `unrealisedPnl` and `totalPnl` are absent because an account has no value now.
+   */
+  partial?: boolean;
+  /**
+   * `realisedPnl` as a percent of `capitalAllocated` (0–100 scale).
+   */
+  realisedPnlPct?: number;
+  /**
+   * `totalPnl` as a percent of `capitalAllocated` (0–100 scale).
+   */
+  totalPnlPct?: number;
+  trades: number;
+  wins: number;
+  losses: number;
+  /**
+   * `wins` over `wins` plus `losses`, a ratio.
+   */
+  winRate?: number;
+  /**
+   * Sum of the PnL of the winning trades (PnL above zero), in the output currency.
+   */
+  grossProfit?: number;
+  /**
+   * Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.
+   */
+  grossLoss?: number;
+  /**
+   * `grossProfit` over the winning trades. Absent when no trade won.
+   */
+  averageWin?: number;
+  /**
+   * `grossLoss` over the losing trades, trades of zero included. Absent when no trade lost.
+   */
+  averageLoss?: number;
+  /**
+   * `averageWin` over `averageLoss`. Absent when either is absent or `grossLoss` is 0.
+   */
+  payoffRatio?: number;
+  /**
+   * `grossProfit` over `grossLoss`; 0 when every trade lost. Absent when `grossLoss` is 0 (nothing was lost).
+   */
+  profitFactor?: number;
+  /**
+   * Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.
+   */
+  expectancy?: number;
+  openPositions: number;
+  openCost: number;
+  /**
+   * Market time of the latest trade or mark of the accounts.
+   */
+  asOfMs?: number;
+  /**
+   * Only when the total is one shared account.
+   */
+  equityKind?: "equity" | "mark";
+  /**
+   * Only when the total is one shared account.
+   */
+  equityAtMs?: number;
+  kpi?: LivePaperKpi;
+  pnl?: LivePaperWindows;
+};
+
+export type LivePaperSummary = {
+  runId: string;
+  stage: "SANDBOX" | "LIVE";
+  accountMode: "currency" | "instrument";
+  totals: Array<LivePaperTotal>;
+};
+
+/**
+ * One instrument, the same shape for a shared account and for an account of its own.
+ */
+export type LivePaperInstrumentItem = {
+  instrument: string;
+  currency: string;
+  account: "shared" | "isolated";
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate?: number;
+  realisedPnl: number;
+  unrealisedPnl?: number;
+  totalPnl?: number;
+  /**
+   * Realised PnL as a percent (0–100 scale) of `returnBasis`.
+   */
+  returnPct?: number;
+  /**
+   * `account`: the shared account's `initialFunding`; `own`: its own account's.
+   */
+  returnBasis?: "account" | "own";
+  /**
+   * What it holds now, as in `LivePaperInstrument.openPosition`.
+   */
+  openPosition?: {
+    [key: string]: unknown;
+  };
+  kpi?: LivePaperKpi;
+  asOfMs?: number;
+  pnl?: LivePaperWindows;
+};
+
+export type LivePaperInstrumentList = {
+  accountMode: "currency" | "instrument";
+  instruments: Array<LivePaperInstrumentItem>;
+  _links?: {
+    [key: string]: unknown;
+  };
+};
+
+export type LivePaperPnlBucket = {
+  fromMs: number;
+  realisedPnl: number;
+  closedTrades: number;
+  wins: number;
+  losses: number;
+  /**
+   * The total PnL at the interval's end, open positions as they were marked then.
+   */
+  totalPnlAtEnd: number;
+};
+
+export type LivePaperPnl = {
+  interval: "1h" | "1d";
+  currency?: string;
+  instrument?: string;
+  asOfMs?: number;
+  buckets: Array<LivePaperPnlBucket>;
+};
+
+/**
+ * `groups` for `groupBy` `run` and `strategy`, `instruments` for `instrument`.
+ */
+export type LivePaperRunsSummary = {
+  groupBy: "run" | "strategy" | "instrument";
+  groups?: Array<{
+    runId?: string;
+    strategyId?: string;
+    name?: string;
+    state?: string;
+    accountMode?: "currency" | "instrument";
+    /**
+     * With `groupBy=strategy`, the paper runs added.
+     */
+    runs?: number;
+    totals: Array<LivePaperTotal>;
+  }>;
+  instruments?: Array<{
+    currency: string;
+    instrument: string;
+    runs: number;
+    trades: number;
+    wins: number;
+    losses: number;
+    winRate?: number;
+    /**
+     * Sum of the PnL of the winning trades (PnL above zero), in the output currency.
+     */
+    grossProfit?: number;
+    /**
+     * Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.
+     */
+    grossLoss?: number;
+    /**
+     * `grossProfit` over the winning trades. Absent when no trade won.
+     */
+    averageWin?: number;
+    /**
+     * `grossLoss` over the losing trades, trades of zero included. Absent when no trade lost.
+     */
+    averageLoss?: number;
+    /**
+     * `averageWin` over `averageLoss`. Absent when either is absent or `grossLoss` is 0.
+     */
+    payoffRatio?: number;
+    /**
+     * `grossProfit` over `grossLoss`; 0 when every trade lost. Absent when `grossLoss` is 0 (nothing was lost).
+     */
+    profitFactor?: number;
+    /**
+     * Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.
+     */
+    expectancy?: number;
+    realisedPnl: number;
+    unrealisedPnl?: number;
+    totalPnl?: number;
+    partial?: boolean;
+  }>;
+  _links?: {
+    [key: string]: unknown;
+  };
+};
+
+/**
+ * One paper account of one of your runs, as `GET /live/{runId}/paper` describes it, without its open positions and its breakdown per instrument.
+ */
+export type LivePaperRunAccount = {
+  runId: string;
+  strategyId?: string;
+  name?: string;
+  state?: string;
+  accountMode: "currency" | "instrument";
+  currency: string;
+  /**
+   * With an account per instrument, the instrument the account is.
+   */
+  instrument?: string;
+  initialFunding: number;
+  equity: number;
+  equityAtMs?: number;
+  equityKind?: "equity" | "mark";
+  realisedPnl: number;
+  /**
+   * Absent while an open position has no current mark.
+   */
+  unrealisedPnl?: number;
+  totalPnl?: number;
+  trades: number;
+  gaps: number;
+  kpi?: LivePaperKpi;
+};
+
+export type LivePaperAccountList = {
+  accounts: Array<LivePaperRunAccount>;
+  _links?: {
+    [key: string]: unknown;
+  };
+};
+
+export type LivePaperCurvesAcrossRuns = {
+  groupBy: "currency" | "account";
+  /**
+   * With `groupBy=currency`.
+   */
+  interval?: "1h" | "1d";
+  /**
+   * With `groupBy=currency`, the latest point of the accounts added.
+   */
+  asOfMs?: number;
+  curves: Array<{
+    currency: string;
+    /**
+     * The funding of the accounts added (`currency`), or of the account (`account`).
+     */
+    initialFunding: number;
+    /**
+     * With `groupBy=currency`, the runs added.
+     */
+    runs?: number;
+    /**
+     * With `groupBy=currency`, the accounts added.
+     */
+    accounts?: number;
+    /**
+     * With `groupBy=currency`, the intervals of the grid, oldest first.
+     */
+    buckets?: Array<LivePaperPnlBucket>;
+    /**
+     * With `groupBy=account`.
+     */
+    runId?: string;
+    /**
+     * With `groupBy=account`, for an account per instrument.
+     */
+    instrument?: string;
+    /**
+     * With `groupBy=account`, `[epochMs, equity]` pairs, oldest first.
+     */
+    points?: Array<[number, number]>;
+  }>;
+  _links?: {
+    [key: string]: unknown;
+  };
+};
+
+/**
+ * A paper run's figure in `GET /live`, the first of its totals (currencies in order).
+ */
+export type LiveRunPaperFigure = {
+  accountMode: "currency" | "instrument";
+  currency?: string;
+  totalPnl?: number;
+  totalPnlPct?: number;
+  realisedPnlPct?: number;
+  partial?: boolean;
+  asOfMs?: number;
 };
 
 /**
@@ -3656,6 +4343,15 @@ export type SignalSubscriptionRunRequest = {
    * As for `POST /live/{runId}/attachments`, for each pool a delivery attaches. For a `dex` pool. `true`: the strategy is told of the source, with the pair the pool's candles carry, when the pool delivers its first candle. `false`: it is told at once, with a stand-in instrument made of the pool's address and `<exchange>:<segment>`. A centralized exchange's source accepts the field and ignores it. See "The instrument of a pool" in the Live execution guide.
    */
   resolveInstrument?: boolean;
+  /**
+   * A duplicate window, in minutes: while it lasts, a notice about an instrument this feed already attached is not
+   * attached again, and its delivery is `SKIPPED` with the reason `DUPLICATE`. It counts from the attachment the
+   * feed made, so a repeat while the instrument is still attached does not move it. Left out, the feed has none
+   * (as before); `0` turns it off. For a run this subscription already feeds, a `dedupeMinutes` you send is the
+   * one thing that changes.
+   *
+   */
+  dedupeMinutes?: number;
 };
 
 export type SignalSubscriptionRun = {
@@ -3663,6 +4359,10 @@ export type SignalSubscriptionRun = {
   type: "ticker" | "kline";
   warmFrom: number;
   resolveInstrument?: boolean;
+  /**
+   * The feed's duplicate window in minutes, when it has one. See `dedupeMinutes` when feeding a run.
+   */
+  dedupeMinutes?: number;
   createdAtMs: number;
 };
 
@@ -3742,7 +4442,7 @@ export type SignalDelivery = {
    */
   status: string;
   /**
-   * Why it is `REFUSED` or `SKIPPED`. `REFUSED`: `PLAN_LIMIT` (a limit of your plan: the instruments a run may read, the pools you may follow at once, the runs you may have reading at once), `PLAN_REQUIRED` (your plan no longer includes live runs or subscriptions), `OTHER_FEED` (the run reads another market feed), `NOT_ACCEPTED` (the run's strategy does not accept that instrument or `type`) or `CAPACITY` (the platform had no room). `SKIPPED`: `NOT_RUNNING`, `UNSUBSCRIBED` (the run is no longer fed, or the subscription was cancelled), `ACCESS_REVOKED` (the provider revoked the code), `SUBSCRIPTION_EXPIRED` or `CHANNEL_DELETED`. The set may grow.
+   * Why it is `REFUSED` or `SKIPPED`. `REFUSED`: `PLAN_LIMIT` (a limit of your plan: the instruments a run may read, the pools you may follow at once, the runs you may have reading at once), `PLAN_REQUIRED` (your plan no longer includes live runs or subscriptions), `OTHER_FEED` (the run reads another market feed), `NOT_ACCEPTED` (the run's strategy does not accept that instrument or `type`) or `CAPACITY` (the platform had no room). `SKIPPED`: `NOT_RUNNING`, `UNSUBSCRIBED` (the run is no longer fed, or the subscription was cancelled), `ACCESS_REVOKED` (the provider revoked the code), `SUBSCRIPTION_EXPIRED`, `CHANNEL_DELETED` or `DUPLICATE` (the feed attached the same instrument within its duplicate window, `dedupeMinutes`). The set may grow.
    */
   reason?: string;
   /**
@@ -3869,6 +4569,71 @@ export type ListExchangesResponses = {
 
 export type ListExchangesResponse =
   ListExchangesResponses[keyof ListExchangesResponses];
+
+export type ListExchangeListingsData = {
+  body?: never;
+  path: {
+    /**
+     * ID of the exchange, as `GET /exchanges` lists it.
+     */
+    exchangeId: string;
+  };
+  query?: {
+    /**
+     * Keep the events of one segment. Omitted, every segment.
+     */
+    segment?: "spot" | "futures";
+    /**
+     * Keep one or more kinds of event, comma-separated, from `listed`, `trading`, `halted`, `resumed` and `removed`. Omitted, every kind.
+     */
+    kind?: string;
+    /**
+     * Keep the events of one instrument, by the symbol the exchange gives it (`ANTBUSDT`), matched exactly.
+     */
+    symbol?: string;
+    /**
+     * Keep the events at or after this moment (epoch ms). Omitted, as far back as the platform has them.
+     */
+    sinceMs?: number;
+    /**
+     * Continue from a previous page's `_links.next`.
+     */
+    cursor?: string;
+    /**
+     * Page size.
+     */
+    limit?: number;
+  };
+  url: "/listings/{exchangeId}";
+};
+
+export type ListExchangeListingsErrors = {
+  /**
+   * `exchangeId` is not an exchange the platform carries, or `segment`, `kind`, `sinceMs`, `limit` or `cursor` is malformed.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+};
+
+export type ListExchangeListingsError =
+  ListExchangeListingsErrors[keyof ListExchangeListingsErrors];
+
+export type ListExchangeListingsResponses = {
+  /**
+   * One page of events, newest first, with the delay of your plan
+   */
+  200: ExchangeListingPage;
+};
+
+export type ListExchangeListingsResponse =
+  ListExchangeListingsResponses[keyof ListExchangeListingsResponses];
 
 export type ListInstrumentsData = {
   body?: never;
@@ -4857,7 +5622,11 @@ export type ExecuteBacktestData = {
      * (`initialFunding: 100`, `feeRate: 0.001`). `buyFeeRate`/`sellFeeRate`/`feeLeg`
      * are accepted for shape compatibility with a sweep's `baseConfig`, but this
      * endpoint has one fee-rate slot: a value that implies asymmetric buy/sell fees,
-     * or a non-default `feeLeg`, is rejected with `400`.
+     * or a non-default `feeLeg`, is rejected with `400`. `emulator` chooses how the
+     * orders of the run are filled, exactly as in a sweep's `baseConfig`; the result
+     * returns it with every default filled in. An emulator that prices a pool
+     * charges its own fees in the quote asset, so a `feeRate`, `buyFeeRate` or
+     * `sellFeeRate` other than the default is `400` with one.
      *
      */
     baseConfig?: SweepBaseConfig;
@@ -6058,6 +6827,207 @@ export type ListPublicLiveResponses = {
 export type ListPublicLiveResponse =
   ListPublicLiveResponses[keyof ListPublicLiveResponses];
 
+export type GetLivePaperRunsSummaryData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path?: never;
+  query?: {
+    groupBy?: "run" | "strategy" | "instrument";
+    /**
+     * One or more run ids, comma separated.
+     */
+    runId?: string;
+    strategyId?: string;
+    state?: string;
+    /**
+     * Only runs started at or after this time (epoch ms).
+     */
+    sinceMs?: number;
+    currency?: string;
+    /**
+     * Page size, in groups (at most 50) or, with `groupBy=instrument`, in items (at most 500).
+     */
+    limit?: number;
+    cursor?: string;
+  };
+  url: "/live/paper/summary";
+};
+
+export type GetLivePaperRunsSummaryErrors = {
+  /**
+   * `groupBy`, `limit`, `cursor` or `sinceMs` is not valid.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+};
+
+export type GetLivePaperRunsSummaryError =
+  GetLivePaperRunsSummaryErrors[keyof GetLivePaperRunsSummaryErrors];
+
+export type GetLivePaperRunsSummaryResponses = {
+  /**
+   * One page of totals
+   */
+  200: LivePaperRunsSummary;
+};
+
+export type GetLivePaperRunsSummaryResponse =
+  GetLivePaperRunsSummaryResponses[keyof GetLivePaperRunsSummaryResponses];
+
+export type GetLivePaperAccountsData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path?: never;
+  query?: {
+    /**
+     * One or more run ids, comma separated.
+     */
+    runId?: string;
+    strategyId?: string;
+    state?: string;
+    /**
+     * Only runs started at or after this time (epoch ms).
+     */
+    sinceMs?: number;
+    /**
+     * Only the accounts in this quote currency.
+     */
+    currency?: string;
+    /**
+     * Page size, in accounts.
+     */
+    limit?: number;
+    cursor?: string;
+  };
+  url: "/live/paper/accounts";
+};
+
+export type GetLivePaperAccountsErrors = {
+  /**
+   * `limit`, `cursor` or `sinceMs` is not valid, or the cursor's run no longer matches the filters.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+};
+
+export type GetLivePaperAccountsError =
+  GetLivePaperAccountsErrors[keyof GetLivePaperAccountsErrors];
+
+export type GetLivePaperAccountsResponses = {
+  /**
+   * One page of accounts
+   */
+  200: LivePaperAccountList;
+};
+
+export type GetLivePaperAccountsResponse =
+  GetLivePaperAccountsResponses[keyof GetLivePaperAccountsResponses];
+
+export type GetLivePaperCurvesAcrossRunsData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path?: never;
+  query?: {
+    groupBy?: "currency" | "account";
+    /**
+     * One or more run ids, comma separated.
+     */
+    runId?: string;
+    strategyId?: string;
+    state?: string;
+    /**
+     * Only runs started at or after this time (epoch ms).
+     */
+    sinceMs?: number;
+    /**
+     * Only the accounts in this quote currency.
+     */
+    currency?: string;
+    /**
+     * With `groupBy=currency`, the length of an interval of the grid.
+     */
+    interval?: "1h" | "1d";
+    /**
+     * With `groupBy=currency`, where the grid starts (epoch ms).
+     */
+    fromMs?: number;
+    /**
+     * With `groupBy=currency`, where the grid ends (epoch ms).
+     */
+    untilMs?: number;
+    /**
+     * With `groupBy=account`, the most points of each curve.
+     */
+    points?: number;
+    /**
+     * With `groupBy=account`, page size, in accounts.
+     */
+    limit?: number;
+    /**
+     * With `groupBy=account`, the position of the next page.
+     */
+    cursor?: string;
+  };
+  url: "/live/paper/equity";
+};
+
+export type GetLivePaperCurvesAcrossRunsErrors = {
+  /**
+   * `groupBy`, `interval`, `fromMs`, `untilMs`, `points`, `limit`, `cursor` or `sinceMs` is not valid, or the grid is too large for one read.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+};
+
+export type GetLivePaperCurvesAcrossRunsError =
+  GetLivePaperCurvesAcrossRunsErrors[keyof GetLivePaperCurvesAcrossRunsErrors];
+
+export type GetLivePaperCurvesAcrossRunsResponses = {
+  /**
+   * The curves
+   */
+  200: LivePaperCurvesAcrossRuns;
+};
+
+export type GetLivePaperCurvesAcrossRunsResponse =
+  GetLivePaperCurvesAcrossRunsResponses[keyof GetLivePaperCurvesAcrossRunsResponses];
+
 export type GetLiveRunData = {
   body?: never;
   headers?: {
@@ -6340,6 +7310,86 @@ export type DetachLiveSourceResponses = {
 
 export type DetachLiveSourceResponse =
   DetachLiveSourceResponses[keyof DetachLiveSourceResponses];
+
+export type DeleteLiveAttachmentSignalsData = {
+  body?: never;
+  path: {
+    runId: string;
+    attachmentId: string;
+  };
+  query?: never;
+  url: "/live/{runId}/attachments/{attachmentId}/signals";
+};
+
+export type DeleteLiveAttachmentSignalsErrors = {
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run or attachment of yours, or the run does not record signals.
+   */
+  404: ResponseError;
+  /**
+   * The recording is not over yet. Detach the source, or wait for its `signalsUpload`.
+   */
+  409: ResponseError;
+};
+
+export type DeleteLiveAttachmentSignalsError =
+  DeleteLiveAttachmentSignalsErrors[keyof DeleteLiveAttachmentSignalsErrors];
+
+export type DeleteLiveAttachmentSignalsResponses = {
+  /**
+   * Deleted.
+   */
+  200: LiveAttachmentSignals;
+};
+
+export type DeleteLiveAttachmentSignalsResponse =
+  DeleteLiveAttachmentSignalsResponses[keyof DeleteLiveAttachmentSignalsResponses];
+
+export type GetLiveAttachmentSignalsData = {
+  body?: never;
+  path: {
+    runId: string;
+    attachmentId: string;
+  };
+  query?: never;
+  url: "/live/{runId}/attachments/{attachmentId}/signals";
+};
+
+export type GetLiveAttachmentSignalsErrors = {
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run or attachment of yours, or the run does not record signals.
+   */
+  404: ResponseError;
+};
+
+export type GetLiveAttachmentSignalsError =
+  GetLiveAttachmentSignalsErrors[keyof GetLiveAttachmentSignalsErrors];
+
+export type GetLiveAttachmentSignalsResponses = {
+  /**
+   * The recording. With no `signalsUpload` it is not over yet.
+   */
+  200: LiveAttachmentSignals;
+};
+
+export type GetLiveAttachmentSignalsResponse =
+  GetLiveAttachmentSignalsResponses[keyof GetLiveAttachmentSignalsResponses];
 
 export type RevokeLiveStreamData = {
   body?: never;
@@ -6676,6 +7726,12 @@ export type ListLiveRunTradesResponse =
 
 export type GetLiveRunPaperData = {
   body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
   path: {
     runId: string;
   };
@@ -6713,6 +7769,12 @@ export type GetLiveRunPaperResponse =
 
 export type GetLiveRunPaperEquityData = {
   body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
   path: {
     runId: string;
   };
@@ -6721,6 +7783,10 @@ export type GetLiveRunPaperEquityData = {
      * One account's quote currency, e.g. `USDT`. May be left out when the run has a single account, or none yet, or when `instrument` is given.
      */
     currency?: string;
+    /**
+     * Several instruments, comma separated: answers their curves together in `curves`, each as `instrument` would. Not with `instrument`, `limit` or `cursor`.
+     */
+    instruments?: string;
     /**
      * One instrument of the account, as `BASE/QUOTE`: answers its cumulative realised PnL instead of the account's equity. Its account is its quote currency; a `currency` that is another one is a `400`. In a run started with `accounts: instrument` it selects the account of that instrument instead and the answer is the account's own equity curve.
      */
@@ -6783,11 +7849,194 @@ export type GetLiveRunPaperEquityResponses = {
   /**
    * The account's curve, shaped per the resolved options
    */
-  200: LivePaperEquityCurve;
+  200: LivePaperEquityCurve | LivePaperEquityCurves;
 };
 
 export type GetLiveRunPaperEquityResponse =
   GetLiveRunPaperEquityResponses[keyof GetLiveRunPaperEquityResponses];
+
+export type GetLiveRunPaperSummaryData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path: {
+    runId: string;
+  };
+  query?: {
+    /**
+     * Any of `1h`, `4h`, `24h`, `7d`, `30d`, comma separated: each total or item carries `pnl`, its PnL over each window, counted back from the run's `asOfMs`.
+     */
+    windows?: string;
+  };
+  url: "/live/{runId}/paper/summary";
+};
+
+export type GetLiveRunPaperSummaryErrors = {
+  /**
+   * `windows` names a window that is not one of the list.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run, not one you may read, or a run without paper trading.
+   */
+  404: ResponseError;
+};
+
+export type GetLiveRunPaperSummaryError =
+  GetLiveRunPaperSummaryErrors[keyof GetLiveRunPaperSummaryErrors];
+
+export type GetLiveRunPaperSummaryResponses = {
+  /**
+   * The totals
+   */
+  200: LivePaperSummary;
+};
+
+export type GetLiveRunPaperSummaryResponse =
+  GetLiveRunPaperSummaryResponses[keyof GetLiveRunPaperSummaryResponses];
+
+export type GetLiveRunPaperInstrumentsData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path: {
+    runId: string;
+  };
+  query?: {
+    sort?: "totalPnl" | "realisedPnl" | "returnPct" | "trades" | "winRate";
+    order?: "desc" | "asc";
+    currency?: string;
+    /**
+     * One or more instruments, comma separated.
+     */
+    instrument?: string;
+    /**
+     * `true`: only the instruments holding a position.
+     */
+    open?: boolean;
+    minTrades?: number;
+    /**
+     * Any of `1h`, `4h`, `24h`, `7d`, `30d`, comma separated: each total or item carries `pnl`, its PnL over each window, counted back from the run's `asOfMs`.
+     */
+    windows?: string;
+    /**
+     * Page size.
+     */
+    limit?: number;
+    /**
+     * Continue from a previous page's `_links.next`.
+     */
+    cursor?: string;
+  };
+  url: "/live/{runId}/paper/instruments";
+};
+
+export type GetLiveRunPaperInstrumentsErrors = {
+  /**
+   * `sort`, `order`, `open`, `minTrades`, `limit`, `cursor` or `windows` is not valid.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run, not one you may read, or a run without paper trading.
+   */
+  404: ResponseError;
+};
+
+export type GetLiveRunPaperInstrumentsError =
+  GetLiveRunPaperInstrumentsErrors[keyof GetLiveRunPaperInstrumentsErrors];
+
+export type GetLiveRunPaperInstrumentsResponses = {
+  /**
+   * One page of instruments
+   */
+  200: LivePaperInstrumentList;
+};
+
+export type GetLiveRunPaperInstrumentsResponse =
+  GetLiveRunPaperInstrumentsResponses[keyof GetLiveRunPaperInstrumentsResponses];
+
+export type GetLiveRunPaperPnlData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path: {
+    runId: string;
+  };
+  query?: {
+    interval?: "1h" | "1d";
+    /**
+     * Start of the first interval (epoch ms), aligned down to the interval.
+     */
+    sinceMs?: number;
+    /**
+     * End of the last interval (epoch ms), exclusive.
+     */
+    untilMs?: number;
+    currency?: string;
+    instrument?: string;
+  };
+  url: "/live/{runId}/paper/pnl";
+};
+
+export type GetLiveRunPaperPnlErrors = {
+  /**
+   * `interval`, `sinceMs` or `untilMs` is not valid, `sinceMs` is not before `untilMs`, the read has more intervals than one request holds, the run has accounts in several currencies and `currency` is missing, or `instrument` is not `BASE/QUOTE`.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such run, not one you may read, or a run without paper trading.
+   */
+  404: ResponseError;
+};
+
+export type GetLiveRunPaperPnlError =
+  GetLiveRunPaperPnlErrors[keyof GetLiveRunPaperPnlErrors];
+
+export type GetLiveRunPaperPnlResponses = {
+  /**
+   * The intervals
+   */
+  200: LivePaperPnl;
+};
+
+export type GetLiveRunPaperPnlResponse =
+  GetLiveRunPaperPnlResponses[keyof GetLiveRunPaperPnlResponses];
 
 export type MintLiveConnectionTokenData = {
   body?: never;

@@ -607,6 +607,12 @@ only their \`samples\` and are not held to it.
       description: `Maximum number of dataset collections your plan lets you keep. A new one past it is refused with \`429\` and \`reason: PLAN_LIMIT\`. The largest whole number means no limit of the plan; the platform's own limit still applies. The Datasets guide, "Collections by plan", lists them.`,
       example: 2,
     },
+    listingDelaySeconds: {
+      type: "integer",
+      description:
+        "How old, in seconds, an exchange listing event has to be before your plan shows it in `GET /listings/{exchangeId}`. `0` shows an event at once. It depends on your plan and may change. See the **[exchange listings guide](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/exchange_listings.md)**.",
+      example: 3600,
+    },
     maxDatasetBytes: {
       type: "integer",
       format: "int64",
@@ -623,6 +629,11 @@ resource type, since they all compete for the same underlying storage. See \`GET
 /account/usage\`'s \`storageBytesUsed\` for your current usage against this number.
 `,
       example: 104857600,
+    },
+    maxLiveInstrumentsPerRun: {
+      type: "integer",
+      description:
+        "Maximum number of instruments one live run may read at once on your plan. Starting or attaching past it is refused, with a message that names the number. Absent when your plan sets no cap.",
     },
     _links: {
       $ref: "#/components/schemas/AccountLinks",
@@ -685,7 +696,8 @@ moment to be reflected here.
     },
     signalsUsed: {
       type: "integer",
-      description: "Recorded strategy-execution signal uploads.",
+      description:
+        "Recorded signal uploads, of strategy executions and of attachments of live runs.",
       example: 1,
     },
     signalBytesUsed: {
@@ -876,6 +888,105 @@ export const CoverageWindowSchema = {
       description:
         "If the instrument stopped producing this data type (delisted/inactive), the timestamp it went inactive. Optional — omitted while the instrument is active.",
       example: "2026-06-30T12:00:00Z",
+    },
+  },
+} as const;
+
+export const ExchangeListingPageSchema = {
+  type: "object",
+  required: ["events", "delaySeconds", "visibleUntilMs"],
+  description:
+    "One page of an exchange's listing events, newest first, held back by the delay of your plan.",
+  properties: {
+    events: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/ExchangeListingEvent",
+      },
+    },
+    delaySeconds: {
+      type: "integer",
+      description:
+        "How old, in seconds, an event has to be before your plan shows it. `0` shows an event at once.",
+      example: 3600,
+    },
+    visibleUntilMs: {
+      type: "integer",
+      format: "int64",
+      description:
+        "The last moment, epoch ms, an event may have to be in this answer, which is now less `delaySeconds`. An event of exactly that moment is in it.",
+    },
+    _links: {
+      $ref: "#/components/schemas/PublicLiveListLinks",
+    },
+  },
+} as const;
+
+export const ExchangeListingEventSchema = {
+  type: "object",
+  required: [
+    "exchange",
+    "segment",
+    "symbol",
+    "base",
+    "quote",
+    "kind",
+    "atMs",
+    "origin",
+  ],
+  description: "One thing that happened to an instrument of an exchange.",
+  properties: {
+    exchange: {
+      type: "string",
+      example: "binance",
+    },
+    segment: {
+      type: "string",
+      enum: ["spot", "futures"],
+    },
+    symbol: {
+      type: "string",
+      description:
+        "The symbol the exchange gives the instrument, as it reports it.",
+      example: "ANTBUSDT",
+    },
+    base: {
+      type: "string",
+      example: "ANTB",
+    },
+    quote: {
+      type: "string",
+      example: "USDT",
+    },
+    kind: {
+      type: "string",
+      enum: ["listed", "trading", "halted", "resumed", "removed"],
+      description: `\`listed\`: first seen in the exchange's list. \`trading\`: first seen open for trading. \`halted\`: stopped
+trading. \`resumed\`: trading again. \`removed\`: no longer in the exchange's list. An instrument seen already
+open has a \`listed\` and a \`trading\` event at the same moment.
+`,
+    },
+    atMs: {
+      type: "integer",
+      format: "int64",
+      description:
+        "When the platform saw it, epoch ms. A `historical` event has no sighting: its `atMs` is the open time of the instrument's first candle.",
+    },
+    precisionMs: {
+      type: "integer",
+      format: "int64",
+      description:
+        "How far from `atMs` it may really have happened: up to this much earlier for a `detected` event, up to this much later for a `historical` one. Absent when not known.",
+    },
+    newBase: {
+      type: "boolean",
+      description:
+        "On `listed` and `trading`, whether no other instrument of the base asset had been listed before. Absent when not known.",
+    },
+    origin: {
+      type: "string",
+      enum: ["detected", "historical"],
+      description: `\`detected\`: the platform saw it happen. \`historical\`: taken from the exchange's past, with no sighting of its own.`,
     },
   },
 } as const;
@@ -1367,6 +1478,49 @@ export const SweepBaseConfigSchema = {
       description:
         "Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. Omitted, a backtest sizes every entry with everything available.",
     },
+    emulator: {
+      $ref: "#/components/schemas/ExecutionEmulator",
+    },
+  },
+} as const;
+
+export const ExecutionEmulatorSchema = {
+  type: "object",
+  required: ["kind"],
+  additionalProperties: false,
+  description: `How the orders of a backtest are filled. Omit it to keep the default execution: a fill at
+the signal price with the fee rates of \`baseConfig\`. Accepted by \`executeSweep\` (walk-forward
+included) and by the \`paper\` block of a live run; \`execute\` refuses it with \`400\`.
+
+- \`classic\`: the default execution with a choice of fee model and slippage.
+- \`amm\`: orders are priced against a DEX pool, so their size moves the price they get. The
+  pool's own fees apply and are charged in the quote asset: leave \`feeRate\`, \`buyFeeRate\`,
+  \`sellFeeRate\` and \`feeLeg\` out (a rate other than the default, or \`feeLeg: BASE\`, is \`400\`;
+  the default values are accepted and have no effect).
+- \`auto\`: picks one from the kind of venue. \`venue: cex\` is \`classic\`; \`venue: dex\` with a
+  \`protocol\` is \`amm\` for that pool, and the rules of \`amm\` apply.
+
+An unknown kind, an unknown parameter or a value out of range is \`400\` naming it, before
+anything runs. Amounts in \`amm\` parameters are in the quote asset (SOL) and whole tokens.
+See the sweep guide for every parameter and its default.
+`,
+  properties: {
+    kind: {
+      type: "string",
+      description: `\`classic\`, \`amm\` or \`auto\`.`,
+      example: "amm",
+    },
+    params: {
+      type: "object",
+      maxProperties: 64,
+      additionalProperties: true,
+      description:
+        "The parameters of that kind. Omitted ones take their defaults.",
+      example: {
+        pool: "pumpCurve",
+        maxSlippagePct: 3,
+      },
+    },
   },
 } as const;
 
@@ -1618,7 +1772,7 @@ export const SweepProgressSchema = {
       type: "integer",
       format: "int64",
       description:
-        'Rough seconds remaining, extrapolated from the rate observed so far and assuming nothing else competes for capacity. It can run long when a sweep spent part of its life waiting to be retried, since that wait dilutes the observed rate. **Omitted, never zero, when it cannot be computed**: a sweep with nothing finished yet has no rate to extrapolate from, and a zero would read as "about to finish". Excludes queue wait entirely; `retrying` and `stalledSeconds` are where that shows up.',
+        'Rough seconds remaining, extrapolated from the rate observed so far and assuming nothing else competes for capacity. It is an estimate, not a countdown: it can be short as well as long, most of all on its first figure and in the last seconds, and it can run long when a sweep spent part of its life waiting to be retried. **Omitted, never zero, when it cannot be computed**: early in a run there is no rate to extrapolate from yet, and a zero would read as "about to finish". Excludes queue wait entirely; `retrying` and `stalledSeconds` are where that shows up.',
     },
   },
 } as const;
@@ -1717,6 +1871,48 @@ export const SweepRunRowSchema = {
       description:
         "Same units as `winRate` on the single-run result — a fraction, 0.0-1.0 (a rate, not a percent).",
     },
+    grossProfit: {
+      type: "number",
+      format: "double",
+      description: "Sum of the PnL of the winning trades (PnL above zero).",
+    },
+    grossLoss: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.",
+    },
+    averageWin: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over the winning trades. Absent when no trade won.`,
+    },
+    averageLoss: {
+      type: "number",
+      format: "double",
+      description: `\`grossLoss\` over the losing trades, trades of zero included. Absent when no trade lost.`,
+    },
+    payoffRatio: {
+      type: "number",
+      format: "double",
+      description: `\`averageWin\` over \`averageLoss\`. Absent when either is absent or \`grossLoss\` is 0.`,
+    },
+    profitFactor: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over \`grossLoss\`; 0 when every trade lost. Absent when \`grossLoss\` is 0 (nothing was lost).`,
+    },
+    expectancy: {
+      type: "number",
+      format: "double",
+      description:
+        "Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.",
+    },
+    recoveryFactor: {
+      type: "number",
+      format: "double",
+      description: `\`pnl\` over \`the maximum absolute drawdown\`. Absent when the equity never fell.`,
+    },
     belowTradeFloor: {
       type: "boolean",
     },
@@ -1726,6 +1922,33 @@ export const SweepRunRowSchema = {
     runtimeMs: {
       type: "integer",
       format: "int64",
+    },
+    refusedOrders: {
+      type: "array",
+      description:
+        "The orders the simulated venue refused during this run, one entry per reason. Present only when it refused some: a vector with no trades whose row carries no `refusedOrders` chose not to trade, and one that carries it had its orders refused (an `amm` buy at a price the pool does not admit, for one). A refused order trades nothing and pays no fee here.",
+      items: {
+        type: "object",
+        required: ["reason", "count"],
+        properties: {
+          reason: {
+            type: "string",
+            description:
+              "The reason the venue gave, such as `VENUE_REJECTED` or `INSUFFICIENT_FUNDS`.",
+          },
+          count: {
+            type: "integer",
+            format: "int64",
+            minimum: 1,
+            description: "How many orders were refused for that reason.",
+          },
+          firstDetail: {
+            type: "string",
+            description:
+              "What the venue said about the first of them, for a person to read. Absent when it said nothing.",
+          },
+        },
+      },
     },
     equityCurve: {
       allOf: [
@@ -1895,6 +2118,18 @@ export const ExecuteSweepResultSchema = {
       type: "string",
       enum: ["ranked", "natural"],
     },
+    emulator: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/ExecutionEmulator",
+        },
+      ],
+      description: `The execution emulator the sweep's runs traded on, with its defaults filled in; for
+\`auto\`, the one it picked. Present only for a sweep that asked for one, from the moment
+its first run has finished. Sending it back as \`baseConfig.emulator\` repeats the
+execution.
+`,
+    },
     ranking: {
       type: "string",
       enum: ["plateau", "raw"],
@@ -2048,7 +2283,8 @@ export const WalkForwardFoldSchema = {
 export const AcceptedJobSchema = {
   type: "object",
   description: `Response returned by async endpoints (\`202 Accepted\`). The \`jobId\` is deterministic for the
-same input parameters — repeated calls with identical params return the same id.
+same input parameters — repeated calls with identical params return the same id. The id of
+a backtest or a sweep also changes when the platform's engine does.
 `,
   required: ["jobId"],
   properties: {
@@ -2221,6 +2457,49 @@ reading: a run that produced no trades often did so for a reason stated here.
       description: "Maximum percentage drawdown from peak equity",
       example: 8.75,
     },
+    grossProfit: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of the winning trades (PnL above zero), in the output currency.",
+    },
+    grossLoss: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.",
+    },
+    averageWin: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over the winning trades. Absent when no trade won.`,
+    },
+    averageLoss: {
+      type: "number",
+      format: "double",
+      description: `\`grossLoss\` over the losing trades, trades of zero included. Absent when no trade lost.`,
+    },
+    payoffRatio: {
+      type: "number",
+      format: "double",
+      description: `\`averageWin\` over \`averageLoss\`. Absent when either is absent or \`grossLoss\` is 0.`,
+    },
+    profitFactor: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over \`grossLoss\`; 0 when every trade lost. Absent when \`grossLoss\` is 0 (nothing was lost).`,
+    },
+    expectancy: {
+      type: "number",
+      format: "double",
+      description:
+        "Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.",
+    },
+    recoveryFactor: {
+      type: "number",
+      format: "double",
+      description: `\`pnlTotal\` over \`maxDrawdown\`. Absent when the equity never fell.`,
+    },
     equityCurve: {
       allOf: [
         {
@@ -2252,6 +2531,15 @@ reading: a run that produced no trades often did so for a reason stated here.
           outMode: "ARRAY",
         },
       },
+    },
+    emulator: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/ExecutionEmulator",
+        },
+      ],
+      description:
+        "The execution emulator the run traded on, with every default filled in. Absent when the request named none. Sending it back as `baseConfig.emulator` repeats the execution.",
     },
     params: {
       type: "object",
@@ -3808,6 +4096,16 @@ export const LiveSourceSchema = {
   description:
     "One market-data source a live run reads. A run starts with one, or none, and more can be attached afterwards on the same market feed (see `attachments`).",
   properties: {
+    emulator: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/ExecutionEmulator",
+        },
+      ],
+      readOnly: true,
+      description:
+        "The emulator the attachment named for its paper account, with every default filled in. Absent when it named none; never in a source you send to start a run.",
+    },
     venueType: {
       type: "string",
       enum: ["cex", "dex"],
@@ -3908,6 +4206,26 @@ export const AttachLiveSourceRequestSchema = {
       description:
         "A string of yours. Sending the same `ref` to the same run answers the attachment it already made instead of making another one.",
     },
+    emulator: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/ExecutionEmulator",
+        },
+      ],
+      description: `How the paper account of the instruments of this source fills its orders, the same
+object as \`paper.emulator\` of the run. It is for a run that started with
+\`paper.accounts: instrument\`, where each instrument has an account of its own, and
+\`400\` for any other: an account has one emulator, so with the accounts of a quote
+shared the emulator is the one of \`paper\`. A run with no \`paper\` refuses it too, and so
+does a pool emulator (\`amm\`, or \`auto\` with \`venue: dex\`) on a run whose \`paper\` sets
+fees of its own. Checked as \`paper.emulator\` is: an unknown kind or parameter is \`400\`
+naming it, and \`{"kind": "auto"}\` with no \`venue\` leaves the choice to the source.
+
+It wins over the \`paper.emulator\` of the run for those instruments; an attachment that
+names none leaves its account to the run. An attachment made by a signal-channel
+notice carries none.
+`,
+    },
     resolveInstrument: {
       type: "boolean",
       default: true,
@@ -3994,6 +4312,20 @@ export const LiveAttachmentSchema = {
       description:
         "Epoch milliseconds, when the last change to this attachment takes effect.",
     },
+    signalsUpload: {
+      $ref: "#/components/schemas/LiveSignalsUpload",
+    },
+    signalCount: {
+      type: "integer",
+      format: "int64",
+      description:
+        "The signals in the recording's files. Present with `signalsUpload` `Done` or `Skipped`.",
+    },
+    signalsUploadReason: {
+      type: "string",
+      description:
+        "A sentence on why `signalsUpload` is `Failed` or `Skipped`. Do not parse it.",
+    },
     transitions: {
       type: "array",
       description: `Every change of this attachment, oldest first: each new \`state\`, or the same state with a new \`reason\` or
@@ -4060,6 +4392,15 @@ broadcast; any other plan gets \`429\`. It can be asked for **only when the run 
 later), and it also turns \`relay\` on. See the "Live execution" guide, "A plain WebSocket stream of a run".
 `,
     },
+    storeSignals: {
+      type: "boolean",
+      default: false,
+      description: `Record the signals of each source you attach to this run into files you can download. Only for a run that
+waits, one started with no source: with a source in \`sources\` it is \`400\`, and so is anything other than
+\`true\` or \`false\`. It can be set **only when the run is started** and holds for every attachment of the
+run. See the "Live execution" guide, "Recording the signals of an attachment".
+`,
+    },
     warmFrom: {
       type: "integer",
       minimum: 0,
@@ -4108,6 +4449,7 @@ export const LivePaperConfigSchema = {
   additionalProperties: false,
   description: `Paper trading for this run: the same economics as a backtest's \`baseConfig\` (same fields,
 defaults and limits), plus \`output\` and \`accounts\`. An empty object takes every default.
+\`emulator\` takes the same object as a sweep's \`baseConfig\`.
 By default each quote currency the run trades gets its own simulated account, opened with
 \`initialFunding\` in that currency; with \`accounts: instrument\` each instrument gets one
 instead. Accounts are never added together. As returned on a run, the block is
@@ -4171,6 +4513,43 @@ in; \`accounts\` is returned when the request gave it.
       default: "currency",
       description:
         "How the run's accounts are split, fixed when it starts. `currency` (the default) is one shared account per quote currency: every instrument of a currency draws on the same balance, as on a venue with one wallet per asset. `instrument` is one isolated account per instrument, each a simulation of that instrument alone with its own `initialFunding`, which is what makes it comparable with a backtest of the instrument but less realistic, since a venue has one wallet per asset and not one per pair. It needs the instruments of the run named: a wildcard is refused, on every plan, at start and in every source attached afterwards.",
+    },
+    emulator: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/ExecutionEmulator",
+        },
+      ],
+      description: `How the paper accounts fill their orders, the same object a sweep takes in
+\`baseConfig.emulator\`. Every account of the run trades on its own instance of it, fixed
+when the run starts.
+
+The emulator is optional, and without one the platform decides, when each account
+opens, from what the run reads then. A run that reads Solana tokens through
+pump.fun's feed trades on \`amm\` with \`pool: pumpCurve\`, \`graduation: continue\` and
+\`landing: immediate\` (pump.fun's bonding curve, continuing as a PumpSwap pool if the
+curve completes, an order filled at once), because the size of an order moves the
+price it gets in a pool. Anything else keeps the default execution, a fill at the
+signal price with the fee rates above: an exchange, and a block that sets fees of its
+own. A run started with no source decides when its first source is attached.
+
+\`{"kind": "auto"}\` with no \`venue\` says the same, and its \`params\` are the pool's
+(\`protocol\` names the \`pool\`): they apply when the account is a pool's. Anything else
+you name is what runs, and \`{"kind": "classic"}\` asks for the default execution on a
+pool. Naming the emulator and its configuration is the way to be sure of what a run
+trades on. The block is returned as you sent it.
+
+An emulator that prices a pool (\`amm\`, or \`auto\` with \`venue: dex\`) charges its fees in
+the quote asset and brings its own: leave \`feeRate\`, \`buyFeeRate\`, \`sellFeeRate\` and
+\`feeLeg\` out (the default values are accepted and have no effect; any other rate, or
+\`feeLeg: BASE\`, is \`400\`). As returned on the run, a named emulator has every default
+filled in, \`auto\` with a \`venue\` as the kind it picked, and \`feeLeg\` is \`QUOTE\` for a
+pool.
+
+Unlike the default execution, an order of such an emulator fills on a later data point
+(its \`landing\` parameter), and an order the pool refuses is not reported: no fill and
+no trade.
+`,
     },
   },
 } as const;
@@ -4281,14 +4660,15 @@ stack trace or an internal message. Either \`resource: ...\` (the platform stopp
 exceeding its resource allowance; the text says which limit) or one of a fixed set of sentences for
 a \`FAILED\` run: the strategy cannot consume the source type the run was started with, the run's
 definition was refused, the pool address of a \`dex\` run is not a pool of its protocol on its chain,
-the platform has no room to follow the pool of a \`dex\` run, the run could not start after several
+the platform has no room to follow the pool of a \`dex\` run or has no data of it, the run could not start after several
 attempts, the strategy failed while processing data, the run lost its data feed, or the generic
 \`The run failed.\`. The set may grow:
 read an unrecognised sentence as a failure and do not parse it. A \`FAILED\` run usually stays
 \`desired: RUNNING\` until you stop it, and counts as active (\`409\` on a new start, and toward your
 live-run limit) until then; one that cannot run, and will not by waiting, because its strategy cannot
-consume its source type or because the pool of a \`dex\` run is not a pool or has no room to be followed,
-is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place.
+consume its source type or because the pool of a \`dex\` run is not a pool, has no room to be followed or has no data,
+is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place. A \`dex\` pool the platform
+will not follow does not normally fail the run: its attachment ends \`DETACHED\` and the run waits (\`WAITING\`).
 `,
     },
     sources: {
@@ -4319,6 +4699,10 @@ is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place.
     relay: {
       type: "boolean",
       description: `Whether this run's signals are relayed over the WebSocket channel described in the "Live execution" guide. It is the value requested at start, in either stage.`,
+    },
+    storeSignals: {
+      type: "boolean",
+      description: `\`true\` for a run started with \`storeSignals\`: each of its attachments records its signals. Absent otherwise.`,
     },
     startedAtMs: {
       type: "integer",
@@ -4602,14 +4986,15 @@ stack trace or an internal message. Either \`resource: ...\` (the platform stopp
 exceeding its resource allowance; the text says which limit) or one of a fixed set of sentences for
 a \`FAILED\` run: the strategy cannot consume the source type the run was started with, the run's
 definition was refused, the pool address of a \`dex\` run is not a pool of its protocol on its chain,
-the platform has no room to follow the pool of a \`dex\` run, the run could not start after several
+the platform has no room to follow the pool of a \`dex\` run or has no data of it, the run could not start after several
 attempts, the strategy failed while processing data, the run lost its data feed, or the generic
 \`The run failed.\`. The set may grow:
 read an unrecognised sentence as a failure and do not parse it. A \`FAILED\` run usually stays
 \`desired: RUNNING\` until you stop it, and counts as active (\`409\` on a new start, and toward your
 live-run limit) until then; one that cannot run, and will not by waiting, because its strategy cannot
-consume its source type or because the pool of a \`dex\` run is not a pool or has no room to be followed,
-is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place.
+consume its source type or because the pool of a \`dex\` run is not a pool, has no room to be followed or has no data,
+is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place. A \`dex\` pool the platform
+will not follow does not normally fail the run: its attachment ends \`DETACHED\` and the run waits (\`WAITING\`).
 `,
     },
     sources: {
@@ -4639,6 +5024,9 @@ is stopped by the platform itself (\`desired: STOPPED\`), so it holds no place.
         "6dj3sdaTj7gzgXWapj7WTtbBizzxfT4C5npTBvqppump": "Example token",
       },
     },
+    paper: {
+      $ref: "#/components/schemas/LiveRunPaperFigure",
+    },
   },
 } as const;
 
@@ -4658,6 +5046,54 @@ export const LiveAttachmentTransitionSchema = {
     },
     message: {
       type: "string",
+    },
+  },
+} as const;
+
+export const LiveSignalsUploadSchema = {
+  type: "string",
+  enum: ["Done", "Failed", "Skipped", "Deleted"],
+  description: `How the recording of an attachment's signals ended, on a run started with \`storeSignals\`. Absent while the
+signals are still being recorded or the files written, and on a run that does not record.
+\`Done\`: the files hold the recording. \`Failed\`: it could not be stored. \`Skipped\`: there was nothing to record,
+or the recording was cut short because your storage was full, and then the files hold what had been recorded.
+\`Deleted\`: you deleted the files.
+`,
+} as const;
+
+export const LiveAttachmentSignalsSchema = {
+  type: "object",
+  required: ["attachmentId"],
+  description: "The recording of one attachment's signals.",
+  properties: {
+    attachmentId: {
+      type: "string",
+    },
+    signalsUpload: {
+      $ref: "#/components/schemas/LiveSignalsUpload",
+    },
+    signalCount: {
+      type: "integer",
+      format: "int64",
+      description:
+        "The signals in the files. Present with `signalsUpload` `Done` or `Skipped`.",
+    },
+    signalsUploadReason: {
+      type: "string",
+      description:
+        "A sentence on why `signalsUpload` is `Failed` or `Skipped`. Do not parse it.",
+    },
+    signalsEventsUrl: {
+      type: "string",
+      format: "uri",
+      description:
+        "Where to download the events file, a Lastra file with every recorded signal that is not an `info`. Absent when there is none to download.",
+    },
+    signalsSeriesUrl: {
+      type: "string",
+      format: "uri",
+      description:
+        "Where to download the series file, a Lastra file with the recorded `info` signals. Absent when there is none to download.",
     },
   },
 } as const;
@@ -4704,6 +5140,20 @@ export const LiveInstrumentAttachmentSchema = {
     effectiveAtMs: {
       type: "integer",
       format: "int64",
+    },
+    signalsUpload: {
+      $ref: "#/components/schemas/LiveSignalsUpload",
+    },
+    signalCount: {
+      type: "integer",
+      format: "int64",
+      description:
+        "The signals in the recording's files. Present with `signalsUpload` `Done` or `Skipped`.",
+    },
+    signalsUploadReason: {
+      type: "string",
+      description:
+        "A sentence on why `signalsUpload` is `Failed` or `Skipped`. Do not parse it.",
     },
   },
 } as const;
@@ -5266,6 +5716,49 @@ export const LivePaperKpiSchema = {
       format: "double",
       description: "Percent (0-100 scale).",
     },
+    grossProfit: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of the winning trades (PnL above zero), in the output currency.",
+    },
+    grossLoss: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.",
+    },
+    averageWin: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over the winning trades. Absent when no trade won.`,
+    },
+    averageLoss: {
+      type: "number",
+      format: "double",
+      description: `\`grossLoss\` over the losing trades, trades of zero included. Absent when no trade lost.`,
+    },
+    payoffRatio: {
+      type: "number",
+      format: "double",
+      description: `\`averageWin\` over \`averageLoss\`. Absent when either is absent or \`grossLoss\` is 0.`,
+    },
+    profitFactor: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over \`grossLoss\`; 0 when every trade lost. Absent when \`grossLoss\` is 0 (nothing was lost).`,
+    },
+    expectancy: {
+      type: "number",
+      format: "double",
+      description:
+        "Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.",
+    },
+    recoveryFactor: {
+      type: "number",
+      format: "double",
+      description: `\`pnlTotal\` over \`maxDrawdown\`. Absent when the equity never fell.`,
+    },
   },
 } as const;
 
@@ -5326,6 +5819,756 @@ export const LivePaperEquityCurveSchema = {
       },
     },
   ],
+} as const;
+
+export const LivePaperEquityCurvesSchema = {
+  type: "object",
+  required: ["curves"],
+  description: "Several instruments' curves read together, in the order asked.",
+  properties: {
+    curves: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LivePaperEquityCurve",
+      },
+    },
+  },
+} as const;
+
+export const LivePaperWindowSchema = {
+  type: "object",
+  required: ["fromMs", "realisedPnl", "trades"],
+  description: "PnL over one window, counted back from the run's `asOfMs`.",
+  properties: {
+    fromMs: {
+      type: "integer",
+      format: "int64",
+      description: "Start of the window (market time, epoch ms).",
+    },
+    realisedPnl: {
+      type: "number",
+      format: "double",
+      description: "Realised PnL of the trades closed in the window.",
+    },
+    trades: {
+      type: "integer",
+      format: "int64",
+      description: "Trades closed in the window.",
+    },
+    totalPnl: {
+      type: "number",
+      format: "double",
+      description:
+        "The total PnL now minus the total PnL at `fromMs` (an account's equity then minus its funding, nothing gained if it had not started; an instrument's realised PnL plus the change of its open position's value, as marked then). Absent while there is no value now.",
+    },
+  },
+} as const;
+
+export const LivePaperWindowsSchema = {
+  type: "object",
+  description: "One entry per window asked for with `windows`, by window.",
+  additionalProperties: {
+    $ref: "#/components/schemas/LivePaperWindow",
+  },
+} as const;
+
+export const LivePaperTotalSchema = {
+  type: "object",
+  required: [
+    "currency",
+    "accounts",
+    "capitalAllocated",
+    "equity",
+    "realisedPnl",
+    "trades",
+    "wins",
+    "losses",
+    "openPositions",
+    "openCost",
+  ],
+  description:
+    "One quote currency's total over the accounts it adds up. Amounts are added; ratios that do not add are given only for one shared account (`kpi`). The trade-outcome figures (`grossProfit` to `expectancy`) are computed on the closed trades of every account added, the ratios on the sums, never averaged.",
+  properties: {
+    currency: {
+      type: "string",
+    },
+    accounts: {
+      type: "integer",
+    },
+    capitalAllocated: {
+      type: "number",
+      format: "double",
+      description: "The accounts' `initialFunding` added.",
+    },
+    equity: {
+      type: "number",
+      format: "double",
+    },
+    realisedPnl: {
+      type: "number",
+      format: "double",
+    },
+    unrealisedPnl: {
+      type: "number",
+      format: "double",
+      description: "Absent while any account has no value.",
+    },
+    totalPnl: {
+      type: "number",
+      format: "double",
+      description: "Absent while any account has no value.",
+    },
+    partial: {
+      type: "boolean",
+      description: `\`true\` when \`unrealisedPnl\` and \`totalPnl\` are absent because an account has no value now.`,
+    },
+    realisedPnlPct: {
+      type: "number",
+      format: "double",
+      description: `\`realisedPnl\` as a percent of \`capitalAllocated\` (0–100 scale).`,
+    },
+    totalPnlPct: {
+      type: "number",
+      format: "double",
+      description: `\`totalPnl\` as a percent of \`capitalAllocated\` (0–100 scale).`,
+    },
+    trades: {
+      type: "integer",
+      format: "int64",
+    },
+    wins: {
+      type: "integer",
+      format: "int64",
+    },
+    losses: {
+      type: "integer",
+      format: "int64",
+    },
+    winRate: {
+      type: "number",
+      format: "double",
+      description: `\`wins\` over \`wins\` plus \`losses\`, a ratio.`,
+    },
+    grossProfit: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of the winning trades (PnL above zero), in the output currency.",
+    },
+    grossLoss: {
+      type: "number",
+      format: "double",
+      description:
+        "Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.",
+    },
+    averageWin: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over the winning trades. Absent when no trade won.`,
+    },
+    averageLoss: {
+      type: "number",
+      format: "double",
+      description: `\`grossLoss\` over the losing trades, trades of zero included. Absent when no trade lost.`,
+    },
+    payoffRatio: {
+      type: "number",
+      format: "double",
+      description: `\`averageWin\` over \`averageLoss\`. Absent when either is absent or \`grossLoss\` is 0.`,
+    },
+    profitFactor: {
+      type: "number",
+      format: "double",
+      description: `\`grossProfit\` over \`grossLoss\`; 0 when every trade lost. Absent when \`grossLoss\` is 0 (nothing was lost).`,
+    },
+    expectancy: {
+      type: "number",
+      format: "double",
+      description:
+        "Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.",
+    },
+    openPositions: {
+      type: "integer",
+      format: "int64",
+    },
+    openCost: {
+      type: "number",
+      format: "double",
+    },
+    asOfMs: {
+      type: "integer",
+      format: "int64",
+      description: "Market time of the latest trade or mark of the accounts.",
+    },
+    equityKind: {
+      type: "string",
+      enum: ["equity", "mark"],
+      description: "Only when the total is one shared account.",
+    },
+    equityAtMs: {
+      type: "integer",
+      format: "int64",
+      description: "Only when the total is one shared account.",
+    },
+    kpi: {
+      $ref: "#/components/schemas/LivePaperKpi",
+    },
+    pnl: {
+      $ref: "#/components/schemas/LivePaperWindows",
+    },
+  },
+} as const;
+
+export const LivePaperSummarySchema = {
+  type: "object",
+  required: ["runId", "stage", "accountMode", "totals"],
+  properties: {
+    runId: {
+      type: "string",
+    },
+    stage: {
+      type: "string",
+      enum: ["SANDBOX", "LIVE"],
+    },
+    accountMode: {
+      type: "string",
+      enum: ["currency", "instrument"],
+    },
+    totals: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LivePaperTotal",
+      },
+    },
+  },
+} as const;
+
+export const LivePaperInstrumentItemSchema = {
+  type: "object",
+  required: [
+    "instrument",
+    "currency",
+    "account",
+    "trades",
+    "wins",
+    "losses",
+    "realisedPnl",
+  ],
+  description:
+    "One instrument, the same shape for a shared account and for an account of its own.",
+  properties: {
+    instrument: {
+      type: "string",
+      example: "BTC/USDT",
+    },
+    currency: {
+      type: "string",
+    },
+    account: {
+      type: "string",
+      enum: ["shared", "isolated"],
+    },
+    trades: {
+      type: "integer",
+      format: "int64",
+    },
+    wins: {
+      type: "integer",
+      format: "int64",
+    },
+    losses: {
+      type: "integer",
+      format: "int64",
+    },
+    winRate: {
+      type: "number",
+      format: "double",
+    },
+    realisedPnl: {
+      type: "number",
+      format: "double",
+    },
+    unrealisedPnl: {
+      type: "number",
+      format: "double",
+    },
+    totalPnl: {
+      type: "number",
+      format: "double",
+    },
+    returnPct: {
+      type: "number",
+      format: "double",
+      description: "Realised PnL as a percent (0–100 scale) of `returnBasis`.",
+    },
+    returnBasis: {
+      type: "string",
+      enum: ["account", "own"],
+      description: `\`account\`: the shared account's \`initialFunding\`; \`own\`: its own account's.`,
+    },
+    openPosition: {
+      type: "object",
+      additionalProperties: true,
+      description:
+        "What it holds now, as in `LivePaperInstrument.openPosition`.",
+    },
+    kpi: {
+      $ref: "#/components/schemas/LivePaperKpi",
+    },
+    asOfMs: {
+      type: "integer",
+      format: "int64",
+    },
+    pnl: {
+      $ref: "#/components/schemas/LivePaperWindows",
+    },
+  },
+} as const;
+
+export const LivePaperInstrumentListSchema = {
+  type: "object",
+  required: ["accountMode", "instruments"],
+  properties: {
+    accountMode: {
+      type: "string",
+      enum: ["currency", "instrument"],
+    },
+    instruments: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LivePaperInstrumentItem",
+      },
+    },
+    _links: {
+      type: "object",
+      additionalProperties: true,
+    },
+  },
+} as const;
+
+export const LivePaperPnlBucketSchema = {
+  type: "object",
+  required: [
+    "fromMs",
+    "realisedPnl",
+    "closedTrades",
+    "wins",
+    "losses",
+    "totalPnlAtEnd",
+  ],
+  properties: {
+    fromMs: {
+      type: "integer",
+      format: "int64",
+    },
+    realisedPnl: {
+      type: "number",
+      format: "double",
+    },
+    closedTrades: {
+      type: "integer",
+    },
+    wins: {
+      type: "integer",
+    },
+    losses: {
+      type: "integer",
+    },
+    totalPnlAtEnd: {
+      type: "number",
+      format: "double",
+      description:
+        "The total PnL at the interval's end, open positions as they were marked then.",
+    },
+  },
+} as const;
+
+export const LivePaperPnlSchema = {
+  type: "object",
+  required: ["interval", "buckets"],
+  properties: {
+    interval: {
+      type: "string",
+      enum: ["1h", "1d"],
+    },
+    currency: {
+      type: "string",
+    },
+    instrument: {
+      type: "string",
+    },
+    asOfMs: {
+      type: "integer",
+      format: "int64",
+    },
+    buckets: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LivePaperPnlBucket",
+      },
+    },
+  },
+} as const;
+
+export const LivePaperRunsSummarySchema = {
+  type: "object",
+  required: ["groupBy"],
+  description: `\`groups\` for \`groupBy\` \`run\` and \`strategy\`, \`instruments\` for \`instrument\`.`,
+  properties: {
+    groupBy: {
+      type: "string",
+      enum: ["run", "strategy", "instrument"],
+    },
+    groups: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["totals"],
+        properties: {
+          runId: {
+            type: "string",
+          },
+          strategyId: {
+            type: "string",
+          },
+          name: {
+            type: "string",
+          },
+          state: {
+            type: "string",
+          },
+          accountMode: {
+            type: "string",
+            enum: ["currency", "instrument"],
+          },
+          runs: {
+            type: "integer",
+            description: "With `groupBy=strategy`, the paper runs added.",
+          },
+          totals: {
+            type: "array",
+            items: {
+              $ref: "#/components/schemas/LivePaperTotal",
+            },
+          },
+        },
+      },
+    },
+    instruments: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "currency",
+          "instrument",
+          "runs",
+          "trades",
+          "wins",
+          "losses",
+          "realisedPnl",
+        ],
+        properties: {
+          currency: {
+            type: "string",
+          },
+          instrument: {
+            type: "string",
+          },
+          runs: {
+            type: "integer",
+          },
+          trades: {
+            type: "integer",
+            format: "int64",
+          },
+          wins: {
+            type: "integer",
+            format: "int64",
+          },
+          losses: {
+            type: "integer",
+            format: "int64",
+          },
+          winRate: {
+            type: "number",
+            format: "double",
+          },
+          grossProfit: {
+            type: "number",
+            format: "double",
+            description:
+              "Sum of the PnL of the winning trades (PnL above zero), in the output currency.",
+          },
+          grossLoss: {
+            type: "number",
+            format: "double",
+            description:
+              "Sum of the PnL of every other trade, as a positive amount. A trade of zero counts as a loss of nothing.",
+          },
+          averageWin: {
+            type: "number",
+            format: "double",
+            description: `\`grossProfit\` over the winning trades. Absent when no trade won.`,
+          },
+          averageLoss: {
+            type: "number",
+            format: "double",
+            description: `\`grossLoss\` over the losing trades, trades of zero included. Absent when no trade lost.`,
+          },
+          payoffRatio: {
+            type: "number",
+            format: "double",
+            description: `\`averageWin\` over \`averageLoss\`. Absent when either is absent or \`grossLoss\` is 0.`,
+          },
+          profitFactor: {
+            type: "number",
+            format: "double",
+            description: `\`grossProfit\` over \`grossLoss\`; 0 when every trade lost. Absent when \`grossLoss\` is 0 (nothing was lost).`,
+          },
+          expectancy: {
+            type: "number",
+            format: "double",
+            description:
+              "Average PnL per trade: `grossProfit` minus `grossLoss`, over the trades. Absent when there is no trade.",
+          },
+          realisedPnl: {
+            type: "number",
+            format: "double",
+          },
+          unrealisedPnl: {
+            type: "number",
+            format: "double",
+          },
+          totalPnl: {
+            type: "number",
+            format: "double",
+          },
+          partial: {
+            type: "boolean",
+          },
+        },
+      },
+    },
+    _links: {
+      type: "object",
+      additionalProperties: true,
+    },
+  },
+} as const;
+
+export const LivePaperRunAccountSchema = {
+  type: "object",
+  required: [
+    "runId",
+    "accountMode",
+    "currency",
+    "initialFunding",
+    "equity",
+    "realisedPnl",
+    "trades",
+    "gaps",
+  ],
+  description:
+    "One paper account of one of your runs, as `GET /live/{runId}/paper` describes it, without its open positions and its breakdown per instrument.",
+  properties: {
+    runId: {
+      type: "string",
+    },
+    strategyId: {
+      type: "string",
+    },
+    name: {
+      type: "string",
+    },
+    state: {
+      type: "string",
+    },
+    accountMode: {
+      type: "string",
+      enum: ["currency", "instrument"],
+    },
+    currency: {
+      type: "string",
+    },
+    instrument: {
+      type: "string",
+      description:
+        "With an account per instrument, the instrument the account is.",
+    },
+    initialFunding: {
+      type: "number",
+      format: "double",
+    },
+    equity: {
+      type: "number",
+      format: "double",
+    },
+    equityAtMs: {
+      type: "integer",
+      format: "int64",
+    },
+    equityKind: {
+      type: "string",
+      enum: ["equity", "mark"],
+    },
+    realisedPnl: {
+      type: "number",
+      format: "double",
+    },
+    unrealisedPnl: {
+      type: "number",
+      format: "double",
+      description: "Absent while an open position has no current mark.",
+    },
+    totalPnl: {
+      type: "number",
+      format: "double",
+    },
+    trades: {
+      type: "integer",
+      format: "int64",
+    },
+    gaps: {
+      type: "integer",
+    },
+    kpi: {
+      $ref: "#/components/schemas/LivePaperKpi",
+    },
+  },
+} as const;
+
+export const LivePaperAccountListSchema = {
+  type: "object",
+  required: ["accounts"],
+  properties: {
+    accounts: {
+      type: "array",
+      items: {
+        $ref: "#/components/schemas/LivePaperRunAccount",
+      },
+    },
+    _links: {
+      type: "object",
+      additionalProperties: true,
+    },
+  },
+} as const;
+
+export const LivePaperCurvesAcrossRunsSchema = {
+  type: "object",
+  required: ["groupBy", "curves"],
+  properties: {
+    groupBy: {
+      type: "string",
+      enum: ["currency", "account"],
+    },
+    interval: {
+      type: "string",
+      enum: ["1h", "1d"],
+      description: "With `groupBy=currency`.",
+    },
+    asOfMs: {
+      type: "integer",
+      format: "int64",
+      description:
+        "With `groupBy=currency`, the latest point of the accounts added.",
+    },
+    curves: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["currency", "initialFunding"],
+        properties: {
+          currency: {
+            type: "string",
+          },
+          initialFunding: {
+            type: "number",
+            format: "double",
+            description:
+              "The funding of the accounts added (`currency`), or of the account (`account`).",
+          },
+          runs: {
+            type: "integer",
+            description: "With `groupBy=currency`, the runs added.",
+          },
+          accounts: {
+            type: "integer",
+            description: "With `groupBy=currency`, the accounts added.",
+          },
+          buckets: {
+            type: "array",
+            description:
+              "With `groupBy=currency`, the intervals of the grid, oldest first.",
+            items: {
+              $ref: "#/components/schemas/LivePaperPnlBucket",
+            },
+          },
+          runId: {
+            type: "string",
+            description: "With `groupBy=account`.",
+          },
+          instrument: {
+            type: "string",
+            description:
+              "With `groupBy=account`, for an account per instrument.",
+          },
+          points: {
+            type: "array",
+            description:
+              "With `groupBy=account`, `[epochMs, equity]` pairs, oldest first.",
+            items: {
+              type: "array",
+              minItems: 2,
+              maxItems: 2,
+              items: {
+                type: "number",
+              },
+            },
+          },
+        },
+      },
+    },
+    _links: {
+      type: "object",
+      additionalProperties: true,
+    },
+  },
+} as const;
+
+export const LiveRunPaperFigureSchema = {
+  type: "object",
+  required: ["accountMode"],
+  description:
+    "A paper run's figure in `GET /live`, the first of its totals (currencies in order).",
+  properties: {
+    accountMode: {
+      type: "string",
+      enum: ["currency", "instrument"],
+    },
+    currency: {
+      type: "string",
+    },
+    totalPnl: {
+      type: "number",
+      format: "double",
+    },
+    totalPnlPct: {
+      type: "number",
+      format: "double",
+    },
+    realisedPnlPct: {
+      type: "number",
+      format: "double",
+    },
+    partial: {
+      type: "boolean",
+    },
+    asOfMs: {
+      type: "integer",
+      format: "int64",
+    },
+  },
 } as const;
 
 export const LiveSignalSchema = {
@@ -6031,6 +7274,17 @@ export const SignalSubscriptionRunRequestSchema = {
       default: true,
       description: `As for \`POST /live/{runId}/attachments\`, for each pool a delivery attaches. For a \`dex\` pool. \`true\`: the strategy is told of the source, with the pair the pool's candles carry, when the pool delivers its first candle. \`false\`: it is told at once, with a stand-in instrument made of the pool's address and \`<exchange>:<segment>\`. A centralized exchange's source accepts the field and ignores it. See "The instrument of a pool" in the Live execution guide.`,
     },
+    dedupeMinutes: {
+      type: "integer",
+      minimum: 0,
+      maximum: 10080,
+      description: `A duplicate window, in minutes: while it lasts, a notice about an instrument this feed already attached is not
+attached again, and its delivery is \`SKIPPED\` with the reason \`DUPLICATE\`. It counts from the attachment the
+feed made, so a repeat while the instrument is still attached does not move it. Left out, the feed has none
+(as before); \`0\` turns it off. For a run this subscription already feeds, a \`dedupeMinutes\` you send is the
+one thing that changes.
+`,
+    },
   },
 } as const;
 
@@ -6050,6 +7304,11 @@ export const SignalSubscriptionRunSchema = {
     },
     resolveInstrument: {
       type: "boolean",
+    },
+    dedupeMinutes: {
+      type: "integer",
+      description:
+        "The feed's duplicate window in minutes, when it has one. See `dedupeMinutes` when feeding a run.",
     },
     createdAtMs: {
       type: "integer",
@@ -6188,7 +7447,7 @@ export const SignalDeliverySchema = {
     reason: {
       type: "string",
       description:
-        "Why it is `REFUSED` or `SKIPPED`. `REFUSED`: `PLAN_LIMIT` (a limit of your plan: the instruments a run may read, the pools you may follow at once, the runs you may have reading at once), `PLAN_REQUIRED` (your plan no longer includes live runs or subscriptions), `OTHER_FEED` (the run reads another market feed), `NOT_ACCEPTED` (the run's strategy does not accept that instrument or `type`) or `CAPACITY` (the platform had no room). `SKIPPED`: `NOT_RUNNING`, `UNSUBSCRIBED` (the run is no longer fed, or the subscription was cancelled), `ACCESS_REVOKED` (the provider revoked the code), `SUBSCRIPTION_EXPIRED` or `CHANNEL_DELETED`. The set may grow.",
+        "Why it is `REFUSED` or `SKIPPED`. `REFUSED`: `PLAN_LIMIT` (a limit of your plan: the instruments a run may read, the pools you may follow at once, the runs you may have reading at once), `PLAN_REQUIRED` (your plan no longer includes live runs or subscriptions), `OTHER_FEED` (the run reads another market feed), `NOT_ACCEPTED` (the run's strategy does not accept that instrument or `type`) or `CAPACITY` (the platform had no room). `SKIPPED`: `NOT_RUNNING`, `UNSUBSCRIBED` (the run is no longer fed, or the subscription was cancelled), `ACCESS_REVOKED` (the provider revoked the code), `SUBSCRIPTION_EXPIRED`, `CHANNEL_DELETED` or `DUPLICATE` (the feed attached the same instrument within its duplicate window, `dedupeMinutes`). The set may grow.",
     },
     message: {
       type: "string",

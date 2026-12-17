@@ -92,8 +92,8 @@ pluggable token stores so callers don't reinvent that plumbing.
 
 All operations are exported as standalone functions; every operation accepts an `Options` object and returns `{ data, error, response }`.
 
-The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 81 operations**
-the spec declares are exported. The rows below describe **spec version 0.128.81**, which is versioned
+The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 90 operations**
+the spec declares are exported. The rows below describe **spec version 0.128.97**, which is versioned
 independently of this package.
 
 | Function | Method | Path | Purpose |
@@ -102,6 +102,7 @@ independently of this package.
 | `getAccount` | GET | `/account` | Read the authenticated account tier and limits, including the full-grid sweep limit and `apiKeyExpiresAt` |
 | `getAccountUsage` | GET | `/account/usage` | Read current resource and storage use |
 | `listExchanges` | GET | `/exchanges` | List the available exchanges |
+| `listExchangeListings` | GET | `/listings/{exchangeId}` | Read what happened to an exchange's instruments (listings and delistings) |
 | `listInstruments` | GET | `/exchange/{exchangeId}/instruments` | List CEX instruments or DEX pools in the default segment |
 | `listSegmentInstruments` | GET | `/exchange/{exchangeId}/{segment}/instruments` | List CEX instruments or DEX pools in a discovered segment |
 | `downloadTickers` | GET | `/exchange/{exchangeId}/tickers/{base}/{quote}` | Download one hour of tickers as a Lastra segment |
@@ -150,12 +151,20 @@ independently of this package.
 | `sendLiveCommand` | POST | `/live/{runId}/commands` | Send a command to a running strategy without restarting it |
 | `attachLiveSource` | POST | `/live/{runId}/attachments` | Attach a market-data source to a waiting or running live run |
 | `detachLiveSource` | DELETE | `/live/{runId}/attachments/{attachmentId}` | Detach a source without stopping the live run |
+| `getLiveAttachmentSignals` | GET | `/live/{runId}/attachments/{attachmentId}/signals` | Read the recording of an attachment's signals |
+| `deleteLiveAttachmentSignals` | DELETE | `/live/{runId}/attachments/{attachmentId}/signals` | Delete the recording of an attachment's signals |
 | `getLiveRunSignals` | GET | `/live/{runId}/signals` | Page retained signals in either order and filter by instrument or instrument ID, signal type, and kind |
 | `listLiveRunDeliveries` | GET | `/live/{runId}/deliveries` | Page a run's deliveries across its signal subscriptions |
 | `listLiveRunInstruments` | GET | `/live/{runId}/instruments` | Page a run's current and past instruments with attachment and paper-trading summaries |
 | `listLiveRunTrades` | GET | `/live/{runId}/trades` | Page closed paper trades, newest first |
 | `getLiveRunPaper` | GET | `/live/{runId}/paper` | Read simulated accounts, open positions, equity, and KPIs for a paper-trading run |
 | `getLiveRunPaperEquity` | GET | `/live/{runId}/paper/equity` | Read a paper account equity or instrument PnL curve with shaping and paging options |
+| `getLiveRunPaperSummary` | GET | `/live/{runId}/paper/summary` | Read a paper run's totals per currency, with optional PnL windows. Supports conditional reads with `If-None-Match` |
+| `getLiveRunPaperInstruments` | GET | `/live/{runId}/paper/instruments` | List a paper run's instruments, sorted and paged by the server |
+| `getLiveRunPaperPnl` | GET | `/live/{runId}/paper/pnl` | Read a paper run's PnL per interval |
+| `getLivePaperRunsSummary` | GET | `/live/paper/summary` | Read the totals of all your paper runs, grouped by run, strategy, or instrument |
+| `getLivePaperAccounts` | GET | `/live/paper/accounts` | Page the accounts of all your paper runs |
+| `getLivePaperCurvesAcrossRuns` | GET | `/live/paper/equity` | Read the curves of your paper runs, added per currency or one per account |
 | `mintLiveConnectionToken` | POST | `/live/token` | Mint a short-lived Centrifugo connection token |
 | `createSignalChannel` | POST | `/signals/channels` | Create a signal channel |
 | `listSignalChannels` | GET | `/signals/channels` | List your signal channels |

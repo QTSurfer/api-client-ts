@@ -16,6 +16,9 @@ import type {
   ListExchangesData,
   ListExchangesResponse,
   ListExchangesError,
+  ListExchangeListingsData,
+  ListExchangeListingsResponse,
+  ListExchangeListingsError,
   ListInstrumentsData,
   ListInstrumentsResponse,
   ListInstrumentsError,
@@ -136,6 +139,15 @@ import type {
   ListPublicLiveData,
   ListPublicLiveResponse,
   ListPublicLiveError,
+  GetLivePaperRunsSummaryData,
+  GetLivePaperRunsSummaryResponse,
+  GetLivePaperRunsSummaryError,
+  GetLivePaperAccountsData,
+  GetLivePaperAccountsResponse,
+  GetLivePaperAccountsError,
+  GetLivePaperCurvesAcrossRunsData,
+  GetLivePaperCurvesAcrossRunsResponse,
+  GetLivePaperCurvesAcrossRunsError,
   GetLiveRunData,
   GetLiveRunResponse,
   GetLiveRunError,
@@ -154,6 +166,12 @@ import type {
   DetachLiveSourceData,
   DetachLiveSourceResponse,
   DetachLiveSourceError,
+  DeleteLiveAttachmentSignalsData,
+  DeleteLiveAttachmentSignalsResponse,
+  DeleteLiveAttachmentSignalsError,
+  GetLiveAttachmentSignalsData,
+  GetLiveAttachmentSignalsResponse,
+  GetLiveAttachmentSignalsError,
   RevokeLiveStreamData,
   RevokeLiveStreamResponse,
   RevokeLiveStreamError,
@@ -178,6 +196,15 @@ import type {
   GetLiveRunPaperEquityData,
   GetLiveRunPaperEquityResponse,
   GetLiveRunPaperEquityError,
+  GetLiveRunPaperSummaryData,
+  GetLiveRunPaperSummaryResponse,
+  GetLiveRunPaperSummaryError,
+  GetLiveRunPaperInstrumentsData,
+  GetLiveRunPaperInstrumentsResponse,
+  GetLiveRunPaperInstrumentsError,
+  GetLiveRunPaperPnlData,
+  GetLiveRunPaperPnlResponse,
+  GetLiveRunPaperPnlError,
   MintLiveConnectionTokenData,
   MintLiveConnectionTokenResponse,
   MintLiveConnectionTokenError,
@@ -387,6 +414,56 @@ export const listExchanges = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     url: "/exchanges",
+    ...options,
+  });
+};
+
+/**
+ * What happened to an exchange's instruments
+ * The new listings of an exchange and what has happened to its instruments since: first seen in the
+ * exchange's list, open for trading, halted, trading again, removed. One line of events, newest first, a page
+ * at a time.
+ *
+ * **Your plan sets how old an event has to be.** An event is in the answer once its time is at least your
+ * plan's delay behind the clock. The answer says that delay (`delaySeconds`) and the last moment an event may
+ * have to be in it (`visibleUntilMs`); an event after it is in no page and in no count, because the answer
+ * has none. `GET /account` carries the same delay as `listingDelaySeconds`; it depends on your plan and may change, so read it
+ * rather than assume it. See the **[exchange listings guide](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/exchange_listings.md)**.
+ *
+ * **The time of an event is when the platform saw it**, `atMs`, in epoch milliseconds, never the exchange's
+ * own. An event of an instrument taken from the exchange's past has `origin: historical`; one the platform
+ * saw happen has `origin: detected`. `precisionMs` says how far from `atMs` it may really have happened: up to
+ * that much earlier for a `detected` event, up to that much later for a `historical` one, whose `atMs` is the
+ * open time of the instrument's first candle.
+ *
+ * **Follow an exchange by asking again.** An event is recorded a little after it happens, and the platform may
+ * add events from an exchange's past, so a new event can carry a time older than the newest one you hold. Ask
+ * with `sinceMs` a few minutes before the `atMs` of your newest event, and skip the events you already have: the
+ * same `exchange`, `segment`, `symbol`, `kind` and `atMs`. An event that is not yet old enough for your plan is
+ * in no answer until it is.
+ *
+ * **Paging.** `_links.next` is present only when there is another page, and carries the cursor and every
+ * filter of this request. A cursor that is not one this route gave is refused with `400`.
+ *
+ * Available with the `exchanges:read` scope. An exchange the platform does not carry is refused with `400`,
+ * as in `GET /exchange/{exchangeId}/instruments`.
+ *
+ */
+export const listExchangeListings = <ThrowOnError extends boolean = false>(
+  options: Options<ListExchangeListingsData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    ListExchangeListingsResponse,
+    ListExchangeListingsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/listings/{exchangeId}",
     ...options,
   });
 };
@@ -1077,21 +1154,25 @@ export const getSweepRunEquityCurve = <ThrowOnError extends boolean = false>(
  * backtest result with the curve included.
  *
  * The same request (same `prepareJobId`, `strategyId`, `storeSignals`, `equityCurve`,
- * `baseConfig`, `params`) always returns the same `jobId` (idempotent) — a request that omits
- * `equityCurve`, `baseConfig` or `params` dedupes exactly as it did before those fields
- * existed. Two different `params` vectors over one prepare are two different jobs, and `9`
- * and `9.0` are the same one.
+ * `baseConfig`, `params`) returns the same `jobId` (idempotent) while the platform computes it
+ * with the same engine; after an engine upgrade it is a new job, computed again. Two
+ * different `params` vectors over one prepare are two different jobs, and `9` and `9.0` are
+ * the same one.
  *
  * The re-run is an independent execution rather than a replay of the sweep trial — the two
  * paths do not share a simulator — but they are pinned to agree: one vector run both ways
  * matches on every leaderboard metric, asserted as a regression test. Treat a difference as a
- * bug worth reporting, not as expected behaviour.
+ * bug worth reporting, not as expected behaviour. That holds with an execution emulator too:
+ * send the sweep's `baseConfig.emulator` (the sweep result returns it with every default
+ * filled in) and the run reproduces the row.
  *
  * Optionally takes `baseConfig`, the same `SweepBaseConfig` shape `executeSweep` accepts —
  * `initialFunding`, `feeRate`, `percentAmountToLock`, etc. — so the same object can be reused
  * against either endpoint. This endpoint has one effective fee rate rather than a sweep's
  * independent buy/sell legs: a `baseConfig` that resolves to different buy/sell rates, or sets
  * a non-default `feeLeg`, is rejected with `400` rather than silently collapsed to one side.
+ * With an `emulator` that prices a DEX pool (`amm`, or `auto` with `venue: dex`) the pool
+ * sets the fees: leave `feeRate`, `buyFeeRate` and `sellFeeRate` out.
  *
  * Works unchanged for a dataset-backed prepare (`exchangeId: user`) — the request body is
  * identical either way, since the instrument and range are recovered from `prepareJobId`.
@@ -1846,6 +1927,10 @@ export const getLive = <ThrowOnError extends boolean = false>(
  * as `sandboxMinutes`. It can be set only here, when the run is started. See the "Live execution" guide, "How long the
  * sandbox lasts".
  *
+ * **Recording signals.** Pass `storeSignals: true` on a start with no `sources` and the run records, for each
+ * source you attach, the signals it publishes about it, into files you download once the recording is over. See the
+ * "Live execution" guide, "Recording the signals of an attachment".
+ *
  * **A plain WebSocket stream.** Pass `stream: true` to get a secret URL for this run's signals that a simple
  * client, or a service that passes them on to others, can open as an ordinary WebSocket, from the sandbox stage
  * on. The URL is in the response (`streamUrl`) and in `GET /strategy/{strategyId}/live`; treat it like a
@@ -1924,6 +2009,114 @@ export const listPublicLive = <ThrowOnError extends boolean = false>(
 };
 
 /**
+ * Read the totals of your paper runs
+ * Your paper runs' totals per quote currency, grouped by `run` (the default), `strategy` (the
+ * accounts of a strategy's runs added) or `instrument` (an instrument added across runs), with
+ * the rules of `GET /live/{runId}/paper/summary`: never across currencies, ratios that do not
+ * add left out, `partial: true` when a value is missing. `groupBy=instrument` covers every run
+ * the filters select, however many.
+ *
+ * Filters: `runId`, `strategyId`, `state`, `sinceMs` (runs started at or after it) and
+ * `currency`. Only runs with a paper account (in `currency`, when it is given) are counted and
+ * listed, so `limit` counts the groups or items answered, no page is empty, and `_links.next`
+ * is there only while something is left. The answer carries an `ETag`; sent back in
+ * `If-None-Match` it gets `304` while nothing changed.
+ *
+ */
+export const getLivePaperRunsSummary = <ThrowOnError extends boolean = false>(
+  options?: Options<GetLivePaperRunsSummaryData, ThrowOnError>
+) => {
+  return (options?.client ?? _heyApiClient).get<
+    GetLivePaperRunsSummaryResponse,
+    GetLivePaperRunsSummaryError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/paper/summary",
+    ...options,
+  });
+};
+
+/**
+ * Read the accounts of your paper runs
+ * Every paper account of your runs, one entry per account, with the filters of
+ * `GET /live/paper/summary`. An entry is what an account of `GET /live/{runId}/paper` says
+ * (funding, equity, realised and unrealised PnL, trades, gaps and its KPIs) and the run it
+ * belongs to. Its open positions and its breakdown per instrument stay in the run's own read.
+ *
+ * Runs come newest first and each run's accounts in their order. Paged with `limit` and
+ * `_links.next`; the cursor is a position, so a run started while you page does not move the
+ * next page. A cursor whose run no longer matches the filters (its state changed under
+ * `state`) is a `400`: start again without it. The answer carries an `ETag`; sent back in
+ * `If-None-Match` it gets `304` while nothing changed.
+ *
+ */
+export const getLivePaperAccounts = <ThrowOnError extends boolean = false>(
+  options?: Options<GetLivePaperAccountsData, ThrowOnError>
+) => {
+  return (options?.client ?? _heyApiClient).get<
+    GetLivePaperAccountsResponse,
+    GetLivePaperAccountsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/paper/accounts",
+    ...options,
+  });
+};
+
+/**
+ * Read the curves of your paper runs
+ * The curves of your paper runs in one read, with the filters of `GET /live/paper/summary`.
+ *
+ * - `groupBy=currency` (the default): per quote currency, the PnL of every account in it added
+ * on the platform's grid of `interval` (`1h` or `1d`, aligned to UTC), each interval as in
+ * `GET /live/{runId}/paper/pnl`. Accounts are added by their PnL, never by their equity: a run
+ * that starts later adds nothing until it has gained or lost. `initialFunding` is the funding
+ * of the accounts added, for whoever wants an equity line. `fromMs` and `untilMs` bound the
+ * grid; by default it ends just after the latest point and starts a while before, never
+ * before the first run selected started. More intervals than one request holds, or too many
+ * accounts over too many intervals, is a `400`: narrow it.
+ * - `groupBy=account`: one small curve per account, its equity at no more than `points` points
+ * (`[epochMs, equity]`, oldest first, the last one the account's latest), paged as
+ * `GET /live/paper/accounts` is: same order, same cursor.
+ *
+ * The answer carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing
+ * changed.
+ *
+ */
+export const getLivePaperCurvesAcrossRuns = <
+  ThrowOnError extends boolean = false
+>(
+  options?: Options<GetLivePaperCurvesAcrossRunsData, ThrowOnError>
+) => {
+  return (options?.client ?? _heyApiClient).get<
+    GetLivePaperCurvesAcrossRunsResponse,
+    GetLivePaperCurvesAcrossRunsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/paper/equity",
+    ...options,
+  });
+};
+
+/**
  * Read one of your runs by its id
  * Owner only, addressed by `runId` directly rather than through its strategy: the run's own
  * canonical identity, which is what `POST`/`GET`/`DELETE` `.../live`, `GET /live` and
@@ -1939,7 +2132,8 @@ export const listPublicLive = <ThrowOnError extends boolean = false>(
  *
  * **Polling it costs nothing when nothing changed.** The answer carries an `ETag`. Send it back
  * in `If-None-Match` and the answer is `304` with no body for as long as the run reads the
- * same; any change to what this route answers gives a new tag.
+ * same; any change to what this route answers gives a new tag. To be told when to read it
+ * again, subscribe to `run:<runId>` on the WebSocket connection.
  *
  */
 export const getLiveRun = <ThrowOnError extends boolean = false>(
@@ -2151,6 +2345,62 @@ export const detachLiveSource = <ThrowOnError extends boolean = false>(
 };
 
 /**
+ * Delete the recording of an attachment's signals
+ * Deletes the files of a recording that is over, and they stop counting against your storage. The attachment
+ * then reads `signalsUpload: Deleted`. It cannot be undone. Repeating it is not an error. The run's owner only.
+ *
+ */
+export const deleteLiveAttachmentSignals = <
+  ThrowOnError extends boolean = false
+>(
+  options: Options<DeleteLiveAttachmentSignalsData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).delete<
+    DeleteLiveAttachmentSignalsResponse,
+    DeleteLiveAttachmentSignalsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/attachments/{attachmentId}/signals",
+    ...options,
+  });
+};
+
+/**
+ * Read the recording of an attachment's signals
+ * How the recording of one attachment stands and, once it is over, where to download its files. For a run
+ * started with `storeSignals`. The run's owner only, also for a `public` run.
+ *
+ * The download addresses are made when you read this and do not last: read it again to get new ones. The events
+ * file and the series file are two separate downloads; assume nothing about their addresses. What the files hold
+ * is in the "Live execution" guide, "Recording the signals of an attachment".
+ *
+ */
+export const getLiveAttachmentSignals = <ThrowOnError extends boolean = false>(
+  options: Options<GetLiveAttachmentSignalsData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    GetLiveAttachmentSignalsResponse,
+    GetLiveAttachmentSignalsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/attachments/{attachmentId}/signals",
+    ...options,
+  });
+};
+
+/**
  * Revoke a run's stream URL
  * Revokes a run's stream URL **for good**: connections open on it are closed shortly afterwards and it
  * answers `404` from then on. The run itself is not touched, and a stream cannot be added to it again; start
@@ -2305,7 +2555,7 @@ export const listLiveRunDeliveries = <ThrowOnError extends boolean = false>(
  * brings together what is known of it: its `symbol`, the `name` a signal-channel notice gave it, its `source`, how
  * its latest attachment stands (`attachment`), when the oldest and the newest of its signals still retained were
  * produced (`firstSignalAtMs`, `lastSignalAtMs`; absent when none are) and, for a paper run, what was closed in it
- * (`paper`). The run's owner only.
+ * (`paper`). On a run that records signals, `attachment` also says how its recording ended. The run's owner only.
  *
  */
 export const listLiveRunInstruments = <ThrowOnError extends boolean = false>(
@@ -2371,10 +2621,11 @@ export const listLiveRunTrades = <ThrowOnError extends boolean = false>(
  * carries the `instrument` it is, with its own `initialFunding`, and none carries
  * `instruments`. The accounts of such a run are never added together either.
  *
- * A position also says what it is worth. When the last mark valued it as it stands now, its
- * entry in `openPositions` carries `markPrice` (the price it was valued at), `markedAtMs`
- * (when) and `unrealisedPnl` (`base` times `markPrice`, minus `cost`). A position opened or
- * changed since the last mark has none of the three yet.
+ * A position also says what it is worth: it is valued as it stands at its instrument's price
+ * in the account's latest mark, and its entry in `openPositions` carries `markPrice` (that
+ * price), `markedAtMs` (when) and `unrealisedPnl` (`base` times `markPrice`, minus `cost`).
+ * Only a position whose instrument was not in that mark (opened since) has none of the three,
+ * until the next one.
  * The account says it for all its positions together: `unrealisedPnl` (their sum, `0` when it
  * holds nothing) and `totalPnl` (with its `realisedPnl`); both are absent while any of its
  * positions has no current mark.
@@ -2385,6 +2636,10 @@ export const listLiveRunTrades = <ThrowOnError extends boolean = false>(
  * that position is worth (`unrealisedPnl`, and `totalPnl` with the realised part) and its
  * KPIs. It is exact for what was realised, and it is not how the instrument would have done
  * on its own: its entries depended on what the others had locked from the same account.
+ *
+ * Polling it costs nothing when nothing changed: the answer carries an `ETag`, and sent back in
+ * `If-None-Match` it gets `304` with no body. A stopped run's paper keeps being answered for as
+ * long as the run exists.
  *
  * Readable by the run's owner, and by anyone if the run is `public` and has reached the `live`
  * stage. A run started without a `paper` block answers `404`.
@@ -2460,6 +2715,15 @@ export const getLiveRunPaper = <ThrowOnError extends boolean = false>(
  * each mark while a position is open. The answer says `measure: totalPnl`. `measure` is only
  * for an instrument's curve: an account's is `equity` and already includes its marks.
  *
+ * `instruments=a,b,c` answers several instruments' curves in one request, in the order asked,
+ * each as `instrument` alone would give it, in `curves` (`LivePaperEquityCurves`): `measure`,
+ * `sinceMs` and the shape options apply to all of them. It is not paged; `limit`, `cursor` or
+ * `instrument` with it is a `400`, and so are more curves, or more points together, than one
+ * request reads.
+ *
+ * The answer carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing
+ * changed.
+ *
  * Readable by the run's owner, and by anyone if the run is `public` and has reached the `live`
  * stage.
  *
@@ -2484,9 +2748,118 @@ export const getLiveRunPaperEquity = <ThrowOnError extends boolean = false>(
 };
 
 /**
+ * Read a paper run's totals per currency
+ * The run's `accountMode` and one total per quote currency, the same shape for a shared
+ * account (`currency`) and for one account per instrument (`instrument`). Amounts of the
+ * accounts of one currency are added, those of different currencies never are. Ratios that do
+ * not add (Sharpe, Sortino, CAGR, drawdown) are given only when the total is one shared
+ * account, with its `equityKind` and `equityAtMs`. A total whose accounts do not all have a
+ * value now has no `unrealisedPnl` nor `totalPnl` and says `partial: true`.
+ *
+ * `windows` gives each total its PnL over each window (`pnl`): what was realised in it, and the
+ * total PnL now minus at its start.
+ *
+ * The answer carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing
+ * changed. Readable as `GET /live/{runId}/paper` is.
+ *
+ */
+export const getLiveRunPaperSummary = <ThrowOnError extends boolean = false>(
+  options: Options<GetLiveRunPaperSummaryData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    GetLiveRunPaperSummaryResponse,
+    GetLiveRunPaperSummaryError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/paper/summary",
+    ...options,
+  });
+};
+
+/**
+ * List a paper run's instruments
+ * Every instrument of the run, one item each, the same shape for a shared account and for one
+ * account per instrument (`account` says which), sorted, filtered and paged by the server.
+ * `returnPct` is the realised PnL as a percent of `returnBasis`: the shared account's
+ * funding (`account`) or the instrument's own account's (`own`). Items without the figure
+ * sorted on come last.
+ *
+ * `windows` gives each item its PnL over each window (`pnl`); for an instrument of a shared
+ * account its `totalPnl` adds the change of its open position's value over the window, as
+ * marked at its start.
+ *
+ * The answer carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing
+ * changed. Readable as `GET /live/{runId}/paper` is.
+ *
+ */
+export const getLiveRunPaperInstruments = <
+  ThrowOnError extends boolean = false
+>(
+  options: Options<GetLiveRunPaperInstrumentsData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    GetLiveRunPaperInstrumentsResponse,
+    GetLiveRunPaperInstrumentsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/paper/instruments",
+    ...options,
+  });
+};
+
+/**
+ * Read a paper run's PnL per interval
+ * What was realised in each interval (`realisedPnl`, `closedTrades`, `wins`, `losses`: the
+ * trades closed in it, so the intervals add up to the realised PnL) and the total PnL at its
+ * end (`totalPnlAtEnd`, open positions as they were marked then). Intervals are an hour or a
+ * day, aligned to UTC, from `sinceMs` to `untilMs` (by default just after the run's latest
+ * point); without `sinceMs` the read starts at a recent interval, never before the run's first
+ * point. A read of more intervals than one request holds is a `400`.
+ *
+ * `currency` chooses the account and `instrument` one instrument of a shared account. In a run
+ * with one account per instrument, `instrument` chooses that account and `currency` alone adds
+ * up the accounts of that currency; several currencies are never added.
+ *
+ * The answer carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing
+ * changed. Readable as `GET /live/{runId}/paper` is.
+ *
+ */
+export const getLiveRunPaperPnl = <ThrowOnError extends boolean = false>(
+  options: Options<GetLiveRunPaperPnlData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    GetLiveRunPaperPnlResponse,
+    GetLiveRunPaperPnlError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/live/{runId}/paper/pnl",
+    ...options,
+  });
+};
+
+/**
  * Mint a WebSocket connection token
  * Mints a short-lived token for the WebSocket connection used to receive a run's signals in
- * real time and to call `live.params` (the WebSocket form of `PUT /live/{runId}/params`) —
+ * real time, to be told when a run of yours changes (`run:<runId>`) and to call `live.params`
+ * (the WebSocket form of `PUT /live/{runId}/params`) —
  * see the "Live execution" guide linked from this tag's description for the full protocol.
  * Carries no request body.
  *

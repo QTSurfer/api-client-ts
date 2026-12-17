@@ -1,5 +1,15 @@
 # @qtsurfer/api-client
 
+## 0.34.0
+
+### Minor Changes
+
+- Adopt OpenAPI 0.128.97. Read the paper trading of all your runs in a few requests: `getLivePaperRunsSummary` (totals grouped by run, strategy, or instrument), `getLivePaperAccounts` (every account, paged), and `getLivePaperCurvesAcrossRuns` (curves added per currency, or one per account). Read a run's paper totals, instruments, and PnL per interval with `getLiveRunPaperSummary`, `getLiveRunPaperInstruments`, and `getLiveRunPaperPnl`; paper reads accept `If-None-Match`.
+
+  Backtest results, sweep rows, paper KPIs, and paper totals carry the trade outcome: `grossProfit`, `grossLoss`, `averageWin`, `averageLoss`, `payoffRatio`, `profitFactor`, `expectancy`, and `recoveryFactor` (not in totals). A ratio that cannot be defined is absent.
+
+  Also read an exchange's listings and delistings (`listExchangeListings`) and the recording of an attachment's signals (`getLiveAttachmentSignals`, `deleteLiveAttachmentSignals`).
+
 ## 0.33.0
 
 ### Minor Changes
