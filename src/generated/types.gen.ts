@@ -949,7 +949,62 @@ export type ExecuteSweepRequest = {
   minTradeFloor?: number;
   walkForward?: WalkForwardRequest;
   equityCurve?: EquityCurveRequest;
+  offset?: LateAttachOffset;
+  /**
+   * Run the grid at several late attaches in one sweep. Every parameter vector runs once at
+   * each offset, attached as `offset` would attach it, and the sweep ranks the vector by how
+   * it did at its worst offset.
+   *
+   * 2 to 16 values, all durations or all ISO-8601 date-times: a list that mixes the two is
+   * `400`. It cannot be sent together with `offset`, nor with `walkForward`. `attachDelay`
+   * adds to every offset.
+   *
+   * The values are sorted by what they resolve to, and two spellings of one value (`90m`,
+   * `1h30m`) count once, so the same offsets in another order or spelling are the same
+   * request; fewer than two different values is `400`. The sweep answers with that sorted
+   * list, one spelling each.
+   *
+   * Every offset reads the same data. An offset that falls at or past the end of the data
+   * fails the sweep, saying which. The sweep makes the grid size times the number of offsets
+   * runs (`totalRuns`).
+   *
+   */
+  offsets?: Array<LateAttachOffset>;
+  attachDelay?: LateAttachDuration;
 };
+
+/**
+ * Attach the strategy late, as live attaches it when a notice arrives: when the notice
+ * arrives. Either a duration after the first data point of the prepared range, or an ISO-8601
+ * date-time.
+ *
+ * The strategy sees nothing before the first data point at or after
+ * `first data point + offset + attachDelay` (or `offset + attachDelay` for a date-time), and
+ * its `onAttach` runs on that point, with its time as the clock. A bar is delivered whole: the
+ * first bar is the first one that opens at or after that instant.
+ *
+ * A duration is numbers each followed by a unit (`d`, `h`, `m`, `s`, `ms`), the units from
+ * largest to smallest and each at most once, with no spaces: `500ms`, `1000s`, `90m`, `1h30m`,
+ * `2d`; at most `30d`. A date-time with no zone is UTC; a date without a time is not taken.
+ *
+ * A date-time is checked against the data the prepare covers, a dataset's own span included:
+ * one before the data starts is `400`. A late attach that falls after the data ends is `400`
+ * when the range shows it, and otherwise a failed run saying where the attach fell and where
+ * the data ended.
+ *
+ * Omit it, or send `0s`, to attach on the first data point. Two spellings of one value
+ * (`90m`, `1h30m`) are the same request.
+ *
+ */
+export type LateAttachOffset = string;
+
+/**
+ * The time from the notice (`offset`) to the first data point the strategy sees: live, what
+ * it takes to attach a strategy after a notice. A duration as `offset` takes one: `0s`,
+ * `500ms`, `2s`, `1m30s`. Adds to `offset`.
+ *
+ */
+export type LateAttachDuration = string;
 
 /**
  * Requested equity-curve transform, applied server-side in a fixed pipeline order: `resample` (point count) then `differential` (encoding) then `outMode` (JSON shape) — each stage assumes the previous one already ran. A server-side size guard can still force a smaller/deflated shape above its thresholds regardless of what is requested here — see `EquityCurveMeta` for what actually happened.
@@ -1005,7 +1060,14 @@ export type WalkForwardRequest = {
 export type ExecuteSweepAccepted = {
   sweepId: string;
   requestId: string;
+  /**
+   * `gridSize`, or `gridSize` times the number of `offsets` for a sweep submitted with them. On a `walkForward` sweep it stays the size of the grid, and `walkForward.totalRuns` is what the sweep costs.
+   */
   totalRuns: number;
+  /**
+   * The parameter vectors the grid expands to, one run each at every offset.
+   */
+  gridSize: number;
   shards: number;
   /**
    * Effective seed used to expand the sweep.
@@ -1016,6 +1078,18 @@ export type ExecuteSweepAccepted = {
    */
   queued: boolean;
   walkForward?: WalkForwardAccepted;
+  /**
+   * The `offset` the sweep attaches at, in one spelling (`1h30m` for `90m`, a date-time in UTC). Present only when the submit carried a late attach with `offset`.
+   */
+  offset?: string;
+  /**
+   * The `offsets` the sweep attaches at, sorted by what they resolve to, one spelling each (`1h30m` for `90m`, a date-time in UTC). Present only when the submit carried `offsets`.
+   */
+  offsets?: Array<string>;
+  /**
+   * The `attachDelay` the sweep attaches at, present with `offset` or `offsets`.
+   */
+  attachDelay?: string;
 };
 
 /**
@@ -1067,15 +1141,42 @@ export type SweepProgress = {
   etaSeconds?: number;
 };
 
+/**
+ * One run of a sweep. In the `robust` view of a sweep submitted with `offsets`, an entry stands for a parameter vector instead: its figures, `runIx`, `offset` and `attachedAt` are those of the vector's worst offset (`aborted` and `belowTradeFloor` are true when any of its offsets has them), and `byOffset` holds the vector at every offset.
+ */
 export type SweepRunRow = {
   /**
-   * Deterministic zero-based expansion index, stable across shards and ranking.
+   * Deterministic zero-based expansion index, stable across shards and ranking. In a sweep submitted with `offsets` it is `offsetIx × gridSize + vectorIx`, where `offsetIx` is the position of the run's offset in the sweep's `offsets`, from zero.
    */
   runIx: number;
   /**
    * Present only in the `ranked` view.
    */
   rank?: number;
+  /**
+   * The offset the run attached at, in one spelling (`1h30m` for `90m`, a date-time in UTC). Present only in a sweep submitted with `offsets`.
+   */
+  offset?: string;
+  /**
+   * The instant `offset` resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Present with `offset`, once the data of that offset has been read.
+   */
+  attachedAt?: number;
+  /**
+   * Position of the entry's parameter vector in the grid, `runIx` modulo `gridSize`: the same vector has the same `vectorIx` at every offset. Present only on the entries of the `robust` view.
+   */
+  vectorIx?: number;
+  /**
+   * How many offsets this vector has a result for so far, at most the number of `offsets`. Present only on the entries of the `robust` view.
+   */
+  offsetsDone?: number;
+  /**
+   * `true` when the vector has a result at every offset. A vector that is not complete is ranked on the offsets finished so far, after the complete ones, and can move when the rest arrive. Present only on the entries of the `robust` view.
+   */
+  complete?: boolean;
+  /**
+   * The vector's result at each offset it has finished, in the order of `offsets`. Present only on the entries of the `robust` view.
+   */
+  byOffset?: Array<SweepOffsetRow>;
   /**
    * The objective of the worst run in this point's immediate neighbourhood — how well the region around it holds up, not how well it scored itself. Present only in the `ranked` view when plateau ranking applied. Always read together with `neighbourCount`.
    */
@@ -1146,7 +1247,13 @@ export type SweepRunRow = {
    * `pnl` over `the maximum absolute drawdown`. Absent when the equity never fell.
    */
   recoveryFactor?: number;
+  /**
+   * On an entry of the `robust` view, `true` when the vector is below the trade floor at any of its offsets.
+   */
   belowTradeFloor: boolean;
+  /**
+   * On an entry of the `robust` view, `true` when the vector aborted at any of its offsets.
+   */
   aborted: boolean;
   runtimeMs: number;
   /**
@@ -1176,6 +1283,56 @@ export type SweepRunRow = {
 };
 
 /**
+ * One parameter vector's result at one offset: an element of `byOffset` on an entry of the `robust` view. The figures are those of `SweepRunRow`, in the same units; the parameters are the entry's own.
+ */
+export type SweepOffsetRow = {
+  /**
+   * The offset, in one spelling (`1h30m` for `90m`, a date-time in UTC).
+   */
+  offset: string;
+  /**
+   * The instant `offset` resolved to, epoch milliseconds. Present once the data of that offset has been read.
+   */
+  attachedAt?: number;
+  /**
+   * The run's index, `offsetIx × gridSize + vectorIx`: the one `order=natural` and `GET .../runs/{runIx}/equityCurve` use for it.
+   */
+  runIx: number;
+  sharpe: number;
+  sortino: number;
+  pnl: number;
+  pnlPct: number;
+  cagr: number;
+  maxDdPct: number;
+  trades: number;
+  winRate: number;
+  belowTradeFloor: boolean;
+  aborted: boolean;
+};
+
+/**
+ * One of the offsets of a sweep submitted with `offsets`: where it attached and, once the sweep has finished, how overfit its own runs look.
+ */
+export type SweepOffsetAttach = {
+  /**
+   * The offset, in one spelling (`1h30m` for `90m`, a date-time in UTC).
+   */
+  offset: string;
+  /**
+   * The instant `offset` resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Absent until the data of that offset has been read.
+   */
+  attachedAt?: number;
+  /**
+   * Probability of backtest overfitting over the runs of this offset alone, as `pbo` on the sweep reads it. Absent while the sweep is still running and where too few runs are there for the statistic to mean anything.
+   */
+  pbo?: number;
+  /**
+   * How many train/test splits the `pbo` figure was averaged over.
+   */
+  pboSplits?: number;
+};
+
+/**
  * Sensitivity aggregates over a sweep's stored rows. Marginals are always complete; heatmaps may be capped, in which case `heatmapsTruncated` is true.
  */
 export type SweepSensitivity = {
@@ -1183,7 +1340,15 @@ export type SweepSensitivity = {
   status?: "RUNNING" | "COMPLETED" | "PARTIAL" | "CANCELLED";
   objective?: "sharpe" | "sortino" | "pnl" | "maxdd";
   /**
-   * Rows available when this was computed. Grows while a sweep is still running.
+   * Which rows were aggregated: `robust`, one per parameter vector at its worst offset, or `offset`, the runs at the one `offset` asked for. Present only for a sweep submitted with `offsets`.
+   */
+  view?: "robust" | "offset";
+  /**
+   * The offset the aggregates are at, in one spelling. Present with `view: offset`.
+   */
+  offset?: string;
+  /**
+   * Rows available when this was computed. Grows while a sweep is still running. In the `robust` view of a sweep submitted with `offsets` it counts vectors, not runs.
    */
   rowsAnalysed?: number;
   marginals?: Array<SweepMarginal>;
@@ -1253,15 +1418,44 @@ export type ExecuteSweepResult = {
    */
   emulator?: ExecutionEmulator;
   /**
+   * The `offset` the sweep attached at, in one spelling (`1h30m` for `90m`, a date-time in UTC). Present only for a sweep with a late attach, once its data has been read. For a sweep submitted with `offsets`, present only with `view: offset`, as the offset asked for.
+   */
+  offset?: string;
+  /**
+   * The `attachDelay` the sweep attached at, present with `offset`; for a sweep submitted with `offsets`, with `offsets`.
+   */
+  attachDelay?: string;
+  /**
+   * The instant the late attach resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Present with `offset`.
+   */
+  attachedAt?: number;
+  /**
+   * Present only for a sweep submitted with `offsets`. `offset` when `?offset=` selected one offset: the sweep as that offset alone would read. `robust` otherwise: the ranked view has one entry per parameter vector, read at its worst offset, with `byOffset`.
+   */
+  view?: "robust" | "offset";
+  /**
+   * The offsets the sweep attaches at, sorted by what they resolve to, one spelling each (`1h30m` for `90m`, a date-time in UTC). Present only for a sweep submitted with `offsets`.
+   */
+  offsets?: Array<string>;
+  /**
+   * The parameter vectors the grid expands to; every offset runs all of them, so a sweep makes `gridSize` times the number of `offsets` runs. Present only for a sweep submitted with `offsets`.
+   */
+  gridSize?: number;
+  /**
+   * One element per offset, in the order of `offsets`: where it attached and its own `pbo`. Present only for a sweep submitted with `offsets`.
+   */
+  attaches?: Array<SweepOffsetAttach>;
+  /**
    * Which ordering was actually applied, which is not always the one requested: a sweep with no stored parameter grid cannot be plateau-ranked and falls back to `raw`. Always `raw` when `order=natural`.
    */
   ranking?: "plateau" | "raw";
   /**
    * Probability of backtest overfitting for the sweep as a whole, by combinatorially symmetric cross-validation: how often the configuration that won in-sample lands below median out-of-sample. Above ~0.5 the sweep is selecting noise, whatever its top row says. Computed once when the last shard finishes, so it is absent while the sweep is still running and on sweeps too small for the statistic to mean anything.
+   * For a sweep submitted with `offsets` it is worked out over the runs of each offset on its own (see `attaches`). With `view: robust` it is the highest of them, the one of the most overfit offset, and with `view: offset` it is that offset's.
    */
   pbo?: number;
   /**
-   * How many train/test splits the `pbo` figure was averaged over.
+   * How many train/test splits the `pbo` figure was averaged over; with `offsets`, the splits of the offset `pbo` comes from.
    */
   pboSplits?: number;
   /**
@@ -1271,13 +1465,16 @@ export type ExecuteSweepResult = {
   failReason?: string;
   progress: SweepProgress;
   /**
-   * Total result rows currently available.
+   * Total result rows currently available. In the ranked `robust` view, the parameter vectors that have a result at any offset, not the runs.
    */
   leaderboardSize: number;
   /**
    * True only when the ranked view exceeds its display limit.
    */
   truncated: boolean;
+  /**
+   * The rows of the selected view. In the ranked `robust` view, one entry per parameter vector, each a `SweepRunRow` read at the vector's worst offset, with `byOffset`: vectors with a result at every offset first, then those still missing one (`complete: false`), then those with an aborted run at any offset, each group ordered by `ranking`. With `order=natural`, one row per run.
+   */
   leaderboard: Array<SweepRunRow>;
   walkForward?: WalkForwardResult;
   /**
@@ -1506,6 +1703,18 @@ export type ResultMap = {
    * The execution emulator the run traded on, with every default filled in. Absent when the request named none. Sending it back as `baseConfig.emulator` repeats the execution.
    */
   emulator?: ExecutionEmulator;
+  /**
+   * The `offset` the run attached at, in one spelling (`1h30m` for `90m`, a date-time in UTC). Present only for a run with a late attach.
+   */
+  offset?: string;
+  /**
+   * The `attachDelay` the run attached at, present with `offset`.
+   */
+  attachDelay?: string;
+  /**
+   * The instant the late attach resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Present with `offset`.
+   */
+  attachedAt?: number;
   /**
    * The strategy properties this run was given, echoed back as sent. Absent when the request carried none, so its presence is what distinguishes a parameterised run from one at the declared defaults — a stored result cannot otherwise say which vector produced it, and this endpoint is meant to be called repeatedly over one prepare.
    */
@@ -5345,7 +5554,11 @@ export type ExecuteSweepErrors = {
    * Invalid sweep specification, a `type` that cannot be swept yet (`funding`), or the
    * expanded grid exceeds the server limit. A full `grid` with more combinations than your
    * plan allows (`maxSweepCartesian` in `GET /account`) is refused with a message that asks
-   * for the `random` or `lhs` sampler.
+   * for the `random` or `lhs` sampler. An `offsets` list that cannot be taken is `400` too:
+   * fewer than 2 or more than 16 distinct values, durations mixed with date-times, a value
+   * outside the data the prepare covers, or the list sent together with `offset` or
+   * `walkForward`. A sweep of more runs than the server allows, counted as the grid times its
+   * offsets, is `400` as well.
    *
    */
   400: ResponseError;
@@ -5459,11 +5672,19 @@ export type GetSweepResultData = {
      * How the `ranked` view is ordered. `plateau` prefers points whose neighbourhood also scores well; `raw` uses the objective alone. Ignored when `order=natural`, which is always ordered by `runIx`.
      */
     ranking?: "plateau" | "raw";
+    /**
+     * For a sweep submitted with `offsets`: read the sweep at this one offset. It is matched by value, so `90m` finds `1h30m`; a value that is not one of the sweep's offsets is `400`, and the message lists the ones that are. The response is then the view of a sweep run at that offset alone: that offset's rows, plateau scores, deflated Sharpe over its grid and its own `pbo`, with `view: offset`. It has no effect on a sweep submitted without `offsets`.
+     */
+    offset?: string;
   };
   url: "/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}";
 };
 
 export type GetSweepResultErrors = {
+  /**
+   * The `offset` is not one of the sweep's `offsets`; the message lists the ones that are.
+   */
+  400: ResponseError;
   /**
    * The API key behind the token does not carry the scope this operation needs; `required` names
    * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
@@ -5507,11 +5728,19 @@ export type GetSweepSensitivityData = {
      * Which metric to aggregate. Defaults to the objective the sweep was submitted with.
      */
     objective?: "sharpe" | "sortino" | "pnl" | "maxdd";
+    /**
+     * For a sweep submitted with `offsets`: aggregate the runs at this one offset. It is matched by value, so `90m` finds `1h30m`; a value that is not one of the sweep's offsets is `400`, and the message lists the ones that are. Omit it to aggregate each vector at its worst offset. It has no effect on a sweep submitted without `offsets`.
+     */
+    offset?: string;
   };
   url: "/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}/sensitivity";
 };
 
 export type GetSweepSensitivityErrors = {
+  /**
+   * The `offset` is not one of the sweep's `offsets`; the message lists the ones that are.
+   */
+  400: ResponseError;
   /**
    * The API key behind the token does not carry the scope this operation needs; `required` names
    * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
@@ -5652,6 +5881,8 @@ export type ExecuteBacktestData = {
     params?: {
       [key: string]: ScalarStrategyParamValue;
     };
+    offset?: LateAttachOffset;
+    attachDelay?: LateAttachDuration;
   };
   path: {
     /**

@@ -947,6 +947,10 @@ export const getPrepareStatus = <ThrowOnError extends boolean = false>(
  * 4-fold run over a 500-point grid is 2004 backtests where the plain sweep is 500. The
  * request is rejected when `folds × totalRuns` exceeds the server's sweep budget.
  *
+ * Supplying `offsets` runs the same grid at several late attaches in one sweep, and ranks each
+ * parameter vector by how it did at its worst offset. It costs the grid times the number of
+ * offsets, and cannot be combined with `offset` or with `walkForward`.
+ *
  */
 export const executeSweep = <ThrowOnError extends boolean = false>(
   options: Options<ExecuteSweepData, ThrowOnError>
@@ -1033,6 +1037,20 @@ export const cancelSweep = <ThrowOnError extends boolean = false>(
  * layering a certification computed over F observations on top of them would overstate what
  * was measured.
  *
+ * A sweep submitted with `offsets` ranks parameter vectors, not runs, and the `view` field on
+ * the response says which view it is. The default, `robust`, has one leaderboard entry per
+ * vector. The entry's own fields are the vector's **worst offset**: the offset where it scored
+ * worst on the objective, which for `maxdd` is the one with the highest drawdown. `byOffset`
+ * holds its row at every offset. A vector that holds up at one attach and breaks at another is
+ * read at the one where it breaks. Entries come in three groups, each ordered by `ranking` over
+ * the worst-offset rows: vectors finished at every offset, then vectors still missing an
+ * offset (`complete: false`), then vectors with an aborted run at any offset. A value that is
+ * not a number counts as the worst. `aborted` and `belowTradeFloor` on an entry are `true`
+ * when any of its offsets has them. `leaderboardSize` and `truncated` count vectors. Pass
+ * `offset` to read the sweep at one of its offsets alone (`view: offset`), as a sweep
+ * submitted with only that `offset` reads. `order=natural` stays flat: one row per run in
+ * `runIx` order, each row carrying its `offset`.
+ *
  */
 export const getSweepResult = <ThrowOnError extends boolean = false>(
   options: Options<GetSweepResultData, ThrowOnError>
@@ -1077,6 +1095,11 @@ export const getSweepResult = <ThrowOnError extends boolean = false>(
  * This is a separate endpoint rather than extra fields on the result view because the
  * two-dimensional half is quadratic in the axis count (N axes give N(N-1)/2 surfaces, each
  * the product of two axes' value counts) and is not wanted on the poll that drives progress.
+ *
+ * On a sweep submitted with `offsets`, `offset` reads the surfaces at that one offset. Without
+ * it each parameter vector counts once, at its worst offset among the ones finished so far,
+ * and a vector with an aborted run at any offset is left out, as an aborted run is. The
+ * response says which in `view` and `offset`.
  *
  */
 export const getSweepSensitivity = <ThrowOnError extends boolean = false>(

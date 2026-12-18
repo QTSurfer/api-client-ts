@@ -1,5 +1,13 @@
 # @qtsurfer/api-client
 
+## 0.35.0
+
+### Minor Changes
+
+- Adopt OpenAPI 0.128.99. Set `offset` and `attachDelay` on a backtest or sweep to attach after the start of its prepared data. Read `attachedAt` in the result to see when the strategy actually attached.
+
+  Use `offsets` on `executeSweep` to run the same parameter grid at 2–16 attach points. The default leaderboard ranks vectors by their weakest offset and exposes the results for each offset in `byOffset`. Pass `offset` to `getSweepResult` or `getSweepSensitivity` to inspect one offset. The plan counts the grid size multiplied by its number of offsets.
+
 ## 0.34.0
 
 ### Minor Changes
