@@ -1,5 +1,13 @@
 # @qtsurfer/api-client
 
+## 0.36.0
+
+### Minor Changes
+
+- Adopt OpenAPI 0.128.101. Sweep one strategy over several of your datasets with `executeSweepGroup`, read the cross-dataset leaderboard with `getSweepGroupResult` (each `byDataset` cell says whether the vector `entered`) and stop it with `cancelSweepGroup`.
+
+  Pass `attachContext` to `executeBacktest`, `executeSweep` or `executeSweepGroup` to hand the strategy's attach the data a notice would carry live. Backtest, sweep, sweep-group and paper results carry `runInfo`: the engine versions that ran the work, the API and contract versions, the emulator and the fees actually charged, the first data point and a configuration fingerprint; paper accounts carry `effective`. Sweep-group fields are never null: `winRate` and `profitRatio` are absent when a vector has no entries.
+
 ## 0.35.0
 
 ### Minor Changes

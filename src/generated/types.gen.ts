@@ -902,8 +902,8 @@ export type SweepBaseConfig = {
 
 /**
  * How the orders of a backtest are filled. Omit it to keep the default execution: a fill at
- * the signal price with the fee rates of `baseConfig`. Accepted by `executeSweep` (walk-forward
- * included) and by the `paper` block of a live run; `execute` refuses it with `400`.
+ * the signal price with the fee rates of `baseConfig`. Accepted by `execute`, by `executeSweep`
+ * (walk-forward included) and by the `paper` block of a live run.
  *
  * - `classic`: the default execution with a choice of fee model and slippage.
  * - `amm`: orders are priced against a DEX pool, so their size moves the price they get. The
@@ -929,6 +929,197 @@ export type ExecutionEmulator = {
   params?: {
     [key: string]: unknown;
   };
+};
+
+/**
+ * What produced a result: the versions that computed it, the execution it traded on, the
+ * funding and fees it used and a fingerprint of its configuration. It is the same block in
+ * the result of `execute`, in every view of the result of `executeSweep` and in the result
+ * of `executeSweepGroup`.
+ *
+ * A field that does not apply is left out; none is ever `null`. A result computed before the
+ * block existed does not carry it at all, and neither does the result of a run that failed
+ * before it had read its configuration.
+ *
+ * The block describes the result it is in, so it does not change when the run is read again.
+ * Only the `engineVersions` and `emulator` of a sweep or of a sweep group can differ between
+ * two reads, while it runs.
+ *
+ */
+export type RunInfo = {
+  /**
+   * The versions of the engine that computed the result, each one once, in ascending order
+   * of version: a pre-release comes before its release, and each part is compared as a
+   * number, so a version ending in 9 comes before one ending in 10.
+   * It has more than one entry when the runs of a sweep, or the sweeps of a group, were
+   * computed by more than one version. It is an empty list for a sweep that has not
+   * produced a run yet. A version the engine cannot tell is `unknown`, and comes last.
+   *
+   * It is the version of the engine that did the computing, which is not necessarily the
+   * one the API was released with.
+   *
+   */
+  engineVersions: Array<string>;
+  /**
+   * The version of the API that accepted the request.
+   */
+  apiVersion: string;
+  /**
+   * The version of this contract, the `version` of the API description, that the API implemented when it accepted the request.
+   */
+  contractVersion: string;
+  /**
+   * The execution the run traded on. Always present: `{"kind": "classic"}` for a run whose
+   * request named no emulator, which is the default execution, and otherwise the emulator
+   * with every default filled in, as the top-level `emulator` of the result gives it.
+   *
+   * Until the first run of a sweep has finished, it can be the emulator as the request
+   * named it; from then on it is the one the engine resolved, `auto` replaced by the kind
+   * it picked.
+   *
+   */
+  emulator: ExecutionEmulator;
+  economy: RunInfoEconomy;
+  /**
+   * The instant of the first data point the strategy was given, epoch milliseconds, in the
+   * same unit as `attachedAt`. With a late attach it is the first point at or after the
+   * cut, so it is not before `attachedAt`. Present on the result of an `execute` once the
+   * run has read data; a sweep and a sweep group do not carry it.
+   *
+   */
+  firstDataAt?: number;
+  /**
+   * A fingerprint of the configuration the result was made with: `sha256:` followed by 64
+   * lower case hexadecimal digits. Two results with the same value were asked the same
+   * question.
+   *
+   * It is made of the strategy, the data and its range, the execution emulator, the
+   * funding, fees and sizing, the strategy parameters of an `execute` or the plan, the
+   * seed and the minimum number of trades of a sweep, the `attachContext`, the offset or
+   * `offsets`, and the walk-forward settings. For a sweep group the datasets it froze (the
+   * dataset, its version and its range) stand in for the one set of data.
+   *
+   * It is made of the values the run used, not of the text of the request: leaving out a
+   * setting that has a default and sending that default give the same value, and so do
+   * sending the same object with its keys in another order and writing `100` or `100.0`.
+   * The versions of the engine, the API and this contract are not among its inputs, so an
+   * upgrade does not change it by itself: a different value after an upgrade means that a
+   * value the run used changed, such as a default the platform fills in. `engineVersions`
+   * says which engine answered. It does not depend on who asked. It is not a secret and
+   * not a signature: it says nothing about the result itself.
+   *
+   */
+  configHash: string;
+};
+
+/**
+ * The funding, fees and sizing the run used, with every default filled in. The fees are the
+ * ones the execution charged, which are the emulator's when it brings its own:
+ *
+ * - with the `classic` emulator (which `auto` with `venue: cex` stands for) and its default
+ * `feeModel`, `fixed`, `buyFee` and `sellFee` are its own `buyFeeRate` and `sellFeeRate`
+ * when its `params` give them, and otherwise the rate the run has for that side
+ * (`buyFeeRate`, `sellFeeRate` or `feeRate`);
+ * - with the `classic` emulator and a `feeModel` that has no rate per side (`makerTaker`),
+ * there are no `buyFee` or `sellFee`: its `makerRate` and `takerRate` are in the `params`
+ * of the `emulator` of the same block. `feeLeg` is the run's own;
+ * - an emulator that prices a pool (`amm`, or `auto` with `venue: dex`) charges its own
+ * fees, in the quote asset, so there are no `buyFee` or `sellFee` and `feeLeg` is `QUOTE`;
+ * - in a sweep, a field that a parameter of the sweep sets for each run (a plan that varies
+ * `lockPcnt`, `amnt`, `backtestFunding`, `backtestFeeRate`, `backtestBuyFeeRate`,
+ * `backtestSellFeeRate` or `backtestFeeLeg`) is left out, as the runs differ in it.
+ *
+ */
+export type RunInfoEconomy = {
+  /**
+   * The funds the run started with.
+   */
+  funding?: number;
+  /**
+   * The fee rate of a buy, a decimal fraction (`0.001` is 0.1%): the one charged, which is the `buyFeeRate` of the `classic` emulator when its `params` give one. Absent when the emulator's `params` hold the fees.
+   */
+  buyFee?: number;
+  /**
+   * The fee rate of a sell, a decimal fraction: the one charged, which is the `sellFeeRate` of the `classic` emulator when its `params` give one. Absent when the emulator's `params` hold the fees.
+   */
+  sellFee?: number;
+  /**
+   * The asset the fees are charged in.
+   */
+  feeLeg?: "RECEIVED" | "QUOTE" | "BASE";
+  /**
+   * The share of the account each entry locks, in percent. `100` for a run that locks everything that is free, which is what a run does when its request sets none.
+   */
+  percentAmountToLock?: number;
+};
+
+/**
+ * What produced a paper run: the versions that have run it and a fingerprint of its
+ * configuration. It is the `runInfo` of a backtest result without `emulator` and `economy`:
+ * a paper run has them per account, in `effective` of each account of
+ * `GET /live/{runId}/paper`.
+ *
+ * A field that does not apply is left out; none is ever `null`. Only a run has one: a total
+ * over the runs of a strategy, or over an instrument, has no `runInfo`.
+ *
+ */
+export type PaperRunInfo = {
+  /**
+   * The versions of the engine that have run the run, each one once, in ascending order of
+   * version: a pre-release comes before its release, and each part is compared as a
+   * number, so a version ending in 9 comes before one ending in 10. It has more than one
+   * entry when the run was started again by another version. A version the engine cannot
+   * tell is `unknown`, and comes last.
+   *
+   * Left out, and never an empty list, for a run that was started before the versions were
+   * recorded: it has them from the next time it is started.
+   *
+   */
+  engineVersions?: Array<string>;
+  /**
+   * The version of the API that answered.
+   */
+  apiVersion: string;
+  /**
+   * The version of this contract, the `version` of the API description, that the API implements.
+   */
+  contractVersion: string;
+  /**
+   * The market time of the first data point the strategy received, epoch milliseconds, in
+   * the same unit as the `firstDataAt` of a backtest. The warm-up replay counts: the data
+   * a run is replayed from before it starts (`warmFrom`) is data the strategy received, so
+   * `firstDataAt` can precede the run's start. When the run has been
+   * started more than once, it is the earliest of those that have read data.
+   *
+   * Left out until the run has read data, and for a run that was started before it was
+   * recorded: it has it from the next time it is started, and then it is the first data
+   * point of that start, not of the run's first one.
+   *
+   */
+  firstDataAt?: number;
+  /**
+   * A fingerprint of the configuration the run was started with: `sha256:` followed by 64
+   * lower case hexadecimal digits. Two runs with the same value have the same strategy and
+   * were started with the same `paper` block, without its `output`.
+   *
+   * It is made of the strategy and the `paper` block as it was stored when the run started.
+   * It does not cover the instruments or sources the run reads: attaching or detaching
+   * them never changes it, and it is the same for a run that waits and for one that reads
+   * any instruments, for the whole life of the run. It is made of the values and not
+   * of the text of the request: leaving out a setting that has a default and sending that
+   * default give the same value (`initialFunding`, the fee rates, `feeLeg`, `accounts`
+   * and `emulator`, where leaving it out is `auto`), and so do sending the same object
+   * with its keys in another order and writing `100` or `100.0`. The exception is
+   * `percentAmountToLock`: left out, the size of an entry depends on the strategy and on
+   * the account mode, so it is not the same as sending any value.
+   *
+   * The strategy `params` of the run, its name, its visibility, its stage and the `output`
+   * of its `paper` block are not among its inputs, nor are the versions of the engine, the
+   * API and this contract, so an upgrade does not change it by itself. It is not a secret
+   * and not a signature: it says nothing about what the run did.
+   *
+   */
+  configHash: string;
 };
 
 export type ExecuteSweepRequest = {
@@ -971,6 +1162,38 @@ export type ExecuteSweepRequest = {
    */
   offsets?: Array<LateAttachOffset>;
   attachDelay?: LateAttachDuration;
+  /**
+   * The text the strategy of every run reads in `onAttach`, as it reads a notice's `data` in
+   * a live run. One map for the whole sweep: with `offsets`, every offset reads the same
+   * one, and with `walkForward`, so does every fold. Sent, it is part of what the sweep is,
+   * so the same grid with another `attachContext` is another sweep; left out, the sweep and
+   * its `sweepId` are what they always were.
+   *
+   */
+  attachContext?: AttachContext;
+};
+
+/**
+ * Text the strategy reads in `onAttach`, as it reads the `data` of a notice in a live run: a
+ * flat map of text to text. In a backtest or a sweep the strategy gets it from the request,
+ * through the same accessors as live: `getData`, `hasData`, `getDataCount` and `getDataKey`
+ * of the `StrategyContext` it is given in Java, and `$context` in QTScript. Without it they
+ * answer `""`, `false` and `0`, as they did before this field existed.
+ *
+ * Up to 32 entries. Each key is lower case, starts with a letter and is made of letters,
+ * digits and `_`, with parts separated by `.` (`risk.score`), up to 64 characters. Each value
+ * is a string of 1 to 256 characters with no control characters, so a number is sent as text
+ * (`"72"`), and what it means is for the strategy to parse. Anything else is `400`, and the
+ * message says which limit it broke. They are the limits of a notice's `data`.
+ *
+ * `{}` and `null` are the same as leaving the field out: no change to the job or sweep, and
+ * nothing echoed. The other fields of the strategy's context (`getId`, `getExchange`,
+ * `getSegment`, the instrument) are what a backtest gives it today; this field adds to them
+ * and replaces none.
+ *
+ */
+export type AttachContext = {
+  [key: string]: string;
 };
 
 /**
@@ -1090,6 +1313,10 @@ export type ExecuteSweepAccepted = {
    * The `attachDelay` the sweep attaches at, present with `offset` or `offsets`.
    */
   attachDelay?: string;
+  /**
+   * The `attachContext` the sweep runs with, as sent. Present only when the submit carried a non-empty one.
+   */
+  attachContext?: AttachContext;
 };
 
 /**
@@ -1426,6 +1653,14 @@ export type ExecuteSweepResult = {
    */
   attachDelay?: string;
   /**
+   * The `attachContext` the sweep ran with, as the submit carried it. Present only for a sweep submitted with a non-empty one.
+   */
+  attachContext?: AttachContext;
+  /**
+   * What produced the sweep's results, in every view of the result. It is there from the moment the sweep is accepted: its `engineVersions` fill in as the sweep's runs finish.
+   */
+  runInfo?: RunInfo;
+  /**
    * The instant the late attach resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Present with `offset`.
    */
   attachedAt?: number;
@@ -1548,6 +1783,281 @@ export type WalkForwardFold = {
    * Vectors this fold evaluated in-sample before picking its winner.
    */
   vectorsRun: number;
+};
+
+/**
+ * A sweep over several of your datasets. It takes the fields of a sweep that apply to every
+ * dataset (`strategyId`, `sweep`, `baseConfig`, `equityCurve`, `minTradeFloor`, `shards`,
+ * `offset`, `attachDelay`), and names the datasets in exactly one of two ways: `collectionId`,
+ * optionally with `excludeDatasetIds`, or `datasetIds`. Sending both `collectionId` and
+ * `datasetIds`, or neither, is `400`, and so is `excludeDatasetIds` without `collectionId`.
+ *
+ * `offsets`, `walkForward` and `attachContext` are not accepted by a group yet and are
+ * `400`. There is no range: each dataset runs over the whole span of its current version,
+ * which your plan's `maxRangeDays` must cover.
+ *
+ */
+export type ExecuteSweepGroupRequest = {
+  strategyId: StrategyId;
+  sweep: SweepSpecRequest;
+  baseConfig?: SweepBaseConfig;
+  /**
+   * Which trials keep an equity curve, in the sweep of each dataset. `topN` and `topPct`
+   * choose the trials by each dataset's own ranking under `sweep.objective`, not by the
+   * `rank` of the group. A curve is read through the sweep of that dataset.
+   *
+   */
+  equityCurve?: EquityCurveRequest;
+  /**
+   * Trials below this trade count are flagged in each dataset's own sweep but remain in the results.
+   */
+  minTradeFloor?: number;
+  /**
+   * Requested shard count of each dataset's own sweep; 0 or omitted selects automatically.
+   */
+  shards?: number;
+  /**
+   * Run every dataset in this collection that you have not deleted, less `excludeDatasetIds`.
+   * The selection is resolved and frozen when the group is submitted. A collection that does
+   * not exist, or is not yours, is `404`.
+   *
+   */
+  collectionId?: string;
+  /**
+   * Datasets of the collection to leave out. Only with `collectionId`. An id that is not in
+   * the collection is `400`, so a typo is not mistaken for an exclusion.
+   *
+   */
+  excludeDatasetIds?: Array<string>;
+  /**
+   * The datasets to run, one by one. Each must exist, be yours, not be deleted and have a
+   * ready current version.
+   *
+   */
+  datasetIds?: Array<string>;
+  offset?: LateAttachOffset;
+  attachDelay?: LateAttachDuration;
+};
+
+/**
+ * One dataset of a group, as it was frozen when the group was submitted: the version it reads
+ * and its span are those of that moment, whatever happens to the dataset afterwards. Each one
+ * has its own ordinary sweep, `sweepId` under `requestId`, which
+ * `GET /backtest/user/{type}/executeSweep/{requestId}/{sweepId}` reads.
+ *
+ */
+export type SweepGroupDataset = {
+  datasetId: string;
+  /**
+   * The version of the dataset the group reads, its current one when the group was submitted.
+   */
+  versionId: string;
+  /**
+   * The name of the dataset when the group was submitted.
+   */
+  name: string;
+  instrument: Instrument;
+  /**
+   * Start of the version's data, where the sweep of this dataset starts.
+   */
+  from: string;
+  /**
+   * End of the version's data, where the sweep of this dataset ends.
+   */
+  to: string;
+  /**
+   * The prepare this dataset's sweep reads, as the `requestId` path parameter of the sweep routes.
+   */
+  requestId: string;
+  /**
+   * This dataset's own sweep, over the whole grid.
+   */
+  sweepId: string;
+  /**
+   * The status of this dataset's own sweep, in the vocabulary of a sweep. Present when the group is read, not in the answer to the submit.
+   */
+  status?: "RUNNING" | "COMPLETED" | "PARTIAL" | "CANCELLED";
+  /**
+   * Why this dataset's sweep produced less than it should, as `failReason` of a sweep. Absent when it did not fail. Present when the group is read.
+   */
+  failReason?: string;
+};
+
+export type ExecuteSweepGroupAccepted = {
+  /**
+   * Identifies the group in the routes that read and cancel it. It is the same for the same submit.
+   */
+  groupId: string;
+  /**
+   * False when an identical group already exists and nothing was created.
+   */
+  queued: boolean;
+  /**
+   * The datasets the group froze, in ascending order of `datasetId`, whatever order they were named in. This is the list every read of the group answers with.
+   */
+  datasets: Array<SweepGroupDataset>;
+  /**
+   * The parameter vectors the grid expands to, the same in every dataset.
+   */
+  gridSize: number;
+  /**
+   * The runs of the whole group, `gridSize` times the number of datasets.
+   */
+  totalRuns: number;
+  /**
+   * Effective seed used to expand the grid, the same for every dataset.
+   */
+  seed: number;
+  /**
+   * The `offset` every dataset attaches at, in one spelling (`1h30m` for `90m`, a date-time in UTC). Present only when the submit carried one.
+   */
+  offset?: string;
+  /**
+   * The `attachDelay` every dataset attaches at, present with `offset`.
+   */
+  attachDelay?: string;
+};
+
+/**
+ * What one vector did on one dataset. `pnl` is in the currency of that dataset's instrument and is not added across datasets; `pnlPct` is.
+ */
+export type SweepGroupCell = {
+  datasetId: string;
+  /**
+   * Closed trades of the run. A run with none is not an entry.
+   */
+  trades: number;
+  /**
+   * Whether this dataset is an entry of the vector: the run did not abort and closed at least one trade. It is the rule `entries` of the vector counts by, so the cells with `entered: true` of a vector are its `entries`. With `entered: false` the `pnlPct` and `pnl` of the cell are not a gain or a loss of the vector: it did not trade on that dataset, or its run aborted.
+   */
+  entered: boolean;
+  /**
+   * Same units as `pnlPct` of a sweep row, percent (0-100 scale).
+   */
+  pnlPct: number;
+  /**
+   * Absolute net PnL in the currency of this dataset's instrument.
+   */
+  pnl: number;
+  /**
+   * The run aborted, so it is not an entry.
+   */
+  aborted: boolean;
+};
+
+/**
+ * One parameter vector, scored over the datasets whose sweep has a result for it. `gridIx` is its position in the grid, which is the `runIx` of its run in the sweep of every dataset.
+ */
+export type SweepGroupVector = {
+  /**
+   * Position of the vector in the order `rank` of the response chose.
+   */
+  rank: number;
+  /**
+   * Deterministic zero-based position of the vector in the grid, stable across datasets and ranks. In the sweep of each dataset it is the `runIx` of this vector.
+   */
+  gridIx: number;
+  /**
+   * The parameter values of the vector.
+   */
+  params: {
+    [key: string]: unknown;
+  };
+  /**
+   * How many datasets have a result for the vector. Fewer than the datasets of the group while it runs, or when the sweep of a dataset ended without reaching the vector.
+   */
+  datasets: number;
+  /**
+   * The datasets where the vector closed at least one trade and did not abort. A position still open when the data ends, never closed, does not count.
+   */
+  entries: number;
+  /**
+   * The entries whose `pnlPct` is above zero.
+   */
+  wins: number;
+  /**
+   * `wins` over `entries`: the share of datasets where the vector gained. Absent when the vector has no entries (`entries: 0`); never `null`. It is not the `winRate` of a sweep row, which is the share of one run's trades that won.
+   */
+  winRate?: number;
+  /**
+   * The sum of the `pnlPct` of the entries above zero over the absolute value of the sum of the `pnlPct` of the entries below zero. Absent when no entry lost, which ranks as the best ratio, and absent when the vector has no entries (`entries: 0`), which ranks below every vector that has one; never `null`.
+   */
+  profitRatio?: number;
+  /**
+   * The sum of `pnlPct` over the entries, in percent. A sum of percentages of the funds of each run, not a compounded figure.
+   */
+  totalPnlPct: number;
+  /**
+   * `true` when the run of the vector aborted on any dataset. Such a vector comes after all the others in every order.
+   */
+  aborted: boolean;
+  /**
+   * The vector's result on each dataset that has one, in the order of `datasets` of the response.
+   */
+  byDataset: Array<SweepGroupCell>;
+};
+
+export type ExecuteSweepGroupResult = {
+  groupId: string;
+  /**
+   * `RUNNING` while the sweep of any dataset has not ended. `COMPLETED` when every dataset's sweep completed. `PARTIAL` when all have ended and any did not complete: `failed` names them, and the leaderboard still counts the results they produced. `CANCELLED` after `DELETE`. The leaderboard counts the datasets whose sweep has ended, so it is partial while the group runs.
+   */
+  status: "RUNNING" | "COMPLETED" | "PARTIAL" | "CANCELLED";
+  /**
+   * The order the leaderboard is in, the one asked for in `rank` or `winRate` by default.
+   */
+  rank: "winRate" | "profitRatio" | "total";
+  /**
+   * The datasets the group froze, in ascending order of `datasetId`, each with the `status` and `failReason` of its own sweep.
+   */
+  datasets: Array<SweepGroupDataset>;
+  /**
+   * How far the group is.
+   */
+  progress: {
+    /**
+     * The datasets whose sweep has ended, however it ended.
+     */
+    datasetsDone: number;
+    /**
+     * The datasets of the group.
+     */
+    datasets: number;
+    /**
+     * Runs finished across the sweeps of all datasets.
+     */
+    runsDone: number;
+    /**
+     * The runs of the whole group, `gridSize` times `datasets`.
+     */
+    runs: number;
+  };
+  /**
+   * The parameter vectors with a result on at least one dataset, in all: the size of the leaderboard before it is limited.
+   */
+  leaderboardSize: number;
+  /**
+   * True only when the leaderboard is limited and shows fewer vectors than `leaderboardSize`.
+   */
+  truncated: boolean;
+  /**
+   * One entry per parameter vector, in the order `rank` says.
+   */
+  leaderboard: Array<SweepGroupVector>;
+  /**
+   * What produced the group's results. `engineVersions` is every version that computed a run of any dataset's sweep, each one once; `configHash` is the fingerprint of the group's configuration over the datasets it froze.
+   */
+  runInfo?: RunInfo;
+  /**
+   * Present when `status` is `PARTIAL`: one entry for each dataset whose sweep did not complete.
+   */
+  failed?: Array<{
+    datasetId: string;
+    /**
+     * Why that dataset's sweep did not complete, as its `failReason`.
+     */
+    reason: string;
+  }>;
 };
 
 /**
@@ -1715,6 +2225,14 @@ export type ResultMap = {
    * The instant the late attach resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Present with `offset`.
    */
   attachedAt?: number;
+  /**
+   * The `attachContext` the strategy was given in `onAttach`, as sent. Absent when the request carried none, or an empty one.
+   */
+  attachContext?: AttachContext;
+  /**
+   * What produced this result: the versions, the execution emulator, the funding and fees, the instant of the first data point and a fingerprint of the configuration. Present on a failed or aborted run too, with what the run knew by then.
+   */
+  runInfo?: RunInfo;
   /**
    * The strategy properties this run was given, echoed back as sent. Absent when the request carried none, so its presence is what distinguishes a parameterised run from one at the declared defaults — a stored result cannot otherwise say which vector produced it, and this endpoint is meant to be called repeatedly over one prepare.
    */
@@ -3611,6 +4129,7 @@ export type LiveSignalPage = {
 export type LivePaper = {
   runId: string;
   stage: "SANDBOX" | "LIVE";
+  runInfo: PaperRunInfo;
   accounts: Array<LivePaperAccount>;
 };
 
@@ -3661,10 +4180,32 @@ export type LivePaperAccount = {
   gaps: number;
   openPositions: Array<LivePaperPosition>;
   kpi?: LivePaperKpi;
+  effective?: LivePaperEffective;
   /**
    * Only for the shared account of a currency. What the account realised per instrument: one entry for every instrument that has closed a trade or holds a position now, in instrument order. Exact for what was realised, and not how the instrument would have done on its own, since its entries depended on what the others had locked from the same account. The instruments' `realisedPnl` add up to the account's.
    */
   instruments?: Array<LivePaperInstrument>;
+};
+
+/**
+ * What the account trades on, as the run resolved it when it opened the account, with every
+ * default filled in: the `emulator` and the `economy` of a backtest's `runInfo`, in the same
+ * form. The `paper` block you started the run with says what you asked for; this says what
+ * the account does. For a run that named no emulator, or left it to the sources of the run
+ * (`auto`), it is the kind picked for this account when it opened: `{"kind": "classic"}`,
+ * the default execution, on an exchange, and the pool's on a pool.
+ *
+ * A field that does not apply is left out; none is ever `null`. The whole object is left out
+ * for an account that has not recorded it: a run that was started before it was recorded can
+ * lack it until it is started again.
+ *
+ */
+export type LivePaperEffective = {
+  emulator?: ExecutionEmulator;
+  /**
+   * The funding, fees and sizing of this account, as it applies them. `funding` is the account's own `initialFunding`. `percentAmountToLock` is the share of the account each entry locks when the strategy does not size it itself: the one of the `paper` block, and without one the default of the account mode, 10 on a shared account and `100`, all that is free, on an account per instrument. `buyFee` and `sellFee` are the fees the account is charged: with the `classic` emulator and its default `feeModel`, `fixed`, its own `buyFeeRate` and `sellFeeRate` when its `params` give them, and otherwise the rate the run has for that side; with a `feeModel` that has no rate per side (`makerTaker`) there are none, and the `params` of the `emulator` hold them. An emulator that prices a pool brings its own fees: it has no `buyFee` or `sellFee`, and its `feeLeg` is `QUOTE`.
+   */
+  economy?: RunInfoEconomy;
 };
 
 /**
@@ -3973,6 +4514,7 @@ export type LivePaperTotal = {
 export type LivePaperSummary = {
   runId: string;
   stage: "SANDBOX" | "LIVE";
+  runInfo: PaperRunInfo;
   accountMode: "currency" | "instrument";
   totals: Array<LivePaperTotal>;
 };
@@ -4050,6 +4592,10 @@ export type LivePaperRunsSummary = {
     state?: string;
     accountMode?: "currency" | "instrument";
     /**
+     * With `groupBy=run`, what produced the run. A group of several runs (`groupBy=strategy`) has none.
+     */
+    runInfo?: PaperRunInfo;
+    /**
      * With `groupBy=strategy`, the paper runs added.
      */
     runs?: number;
@@ -4102,7 +4648,7 @@ export type LivePaperRunsSummary = {
 };
 
 /**
- * One paper account of one of your runs, as `GET /live/{runId}/paper` describes it, without its open positions and its breakdown per instrument.
+ * One paper account of one of your runs, as `GET /live/{runId}/paper` describes it, without its open positions, its breakdown per instrument and its `effective`.
  */
 export type LivePaperRunAccount = {
   runId: string;
@@ -5558,7 +6104,8 @@ export type ExecuteSweepErrors = {
    * fewer than 2 or more than 16 distinct values, durations mixed with date-times, a value
    * outside the data the prepare covers, or the list sent together with `offset` or
    * `walkForward`. A sweep of more runs than the server allows, counted as the grid times its
-   * offsets, is `400` as well.
+   * offsets, is `400` as well. So is an `attachContext` outside its limits (see
+   * `AttachContext`); the message says what is wrong with it.
    *
    */
   400: ResponseError;
@@ -5828,6 +6375,187 @@ export type GetSweepRunEquityCurveResponses = {
 export type GetSweepRunEquityCurveResponse =
   GetSweepRunEquityCurveResponses[keyof GetSweepRunEquityCurveResponses];
 
+export type ExecuteSweepGroupData = {
+  body: ExecuteSweepGroupRequest;
+  path: {
+    /**
+     * What the strategy is fed, as for a backtest of a dataset: `ticker` or `kline`. A `kline` group needs every dataset to be `klines`, while a `ticker` group takes either kind. `funding` cannot be swept and is `400`.
+     */
+    type: DataSourceType;
+  };
+  query?: never;
+  url: "/backtest/user/{type}/executeSweepGroup";
+};
+
+export type ExecuteSweepGroupErrors = {
+  /**
+   * The request cannot be taken, and nothing is created. This is the answer to:
+   *
+   * * A selection that is not exactly one of `collectionId` and `datasetIds`, or
+   * `excludeDatasetIds` sent without `collectionId`.
+   * * An excluded id that is not in the collection.
+   * * Fewer than two datasets once the exclusions are taken out.
+   * * A dataset that cannot be run. The message names every one that cannot, with the reason:
+   * it does not exist or is not yours, it is deleted, it has no ready current version, it
+   * holds the wrong kind of data for `type` (a `kline` group over a dataset that is not
+   * `klines`), or its span is longer than your plan's `maxRangeDays`.
+   * * `offsets`, `walkForward` or `attachContext`, which a group does not take yet.
+   * * An invalid sweep specification, an invalid `offset` or `attachDelay`, an `offset` that
+   * falls outside the data of a dataset (the message names it), or a `type` that cannot be
+   * swept (`funding`).
+   * * A grid over what your plan allows, or over the platform's ceiling on the runs of a
+   * sweep.
+   * * Too many datasets for one group, or too many runs for it: the datasets times the grid.
+   * The message says how many datasets, how large the grid and the product it asked for.
+   *
+   */
+  400: ResponseError;
+  /**
+   * The strategy uses the pro indicators and your plan does not include them: the message names the first
+   * one it asks for, the line of your file and your plan. Retrying will not help until the plan changes.
+   *
+   */
+  402: PlanRequiredError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such collection for this user. A collection that is not yours is answered exactly as one
+   * that does not exist, and the message names the collection.
+   *
+   */
+  404: ResponseError;
+  /**
+   * The strategy, as it was compiled, no longer works with the current version of the platform because a release
+   * removed something it calls. Nothing is enqueued: register the strategy again (`POST /strategy` with the same
+   * source) and submit again.
+   *
+   */
+  409: ResponseError;
+  /**
+   * Sweep capacity or your concurrency limit reached. A group counts as one execution.
+   */
+  429: ResponseError;
+};
+
+export type ExecuteSweepGroupError =
+  ExecuteSweepGroupErrors[keyof ExecuteSweepGroupErrors];
+
+export type ExecuteSweepGroupResponses = {
+  /**
+   * Group accepted. The datasets are the frozen list, in ascending order of `datasetId`, each with the `requestId` and `sweepId` of its own sweep. `queued` is `false` when an identical group already existed and nothing was created.
+   */
+  202: ExecuteSweepGroupAccepted;
+};
+
+export type ExecuteSweepGroupResponse =
+  ExecuteSweepGroupResponses[keyof ExecuteSweepGroupResponses];
+
+export type CancelSweepGroupData = {
+  body?: never;
+  path: {
+    /**
+     * The `type` the group was submitted with.
+     */
+    type: DataSourceType;
+    /**
+     * The `groupId` returned by `POST /backtest/user/{type}/executeSweepGroup`.
+     */
+    groupId: string;
+  };
+  query?: never;
+  url: "/backtest/user/{type}/executeSweepGroup/{groupId}";
+};
+
+export type CancelSweepGroupErrors = {
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * Group not found, expired, or not yours.
+   */
+  404: ResponseError;
+};
+
+export type CancelSweepGroupError =
+  CancelSweepGroupErrors[keyof CancelSweepGroupErrors];
+
+export type CancelSweepGroupResponses = {
+  /**
+   * Cancellation requested.
+   */
+  200: {
+    status: "cancelling";
+    groupId: string;
+  };
+};
+
+export type CancelSweepGroupResponse =
+  CancelSweepGroupResponses[keyof CancelSweepGroupResponses];
+
+export type GetSweepGroupResultData = {
+  body?: never;
+  path: {
+    /**
+     * The `type` the group was submitted with.
+     */
+    type: DataSourceType;
+    /**
+     * The `groupId` returned by `POST /backtest/user/{type}/executeSweepGroup`.
+     */
+    groupId: string;
+  };
+  query?: {
+    /**
+     * The order of the leaderboard. `winRate` ranks by the share of datasets where the vector gained, then its `profitRatio`, then `totalPnlPct`. `profitRatio` ranks by `profitRatio`, then `winRate`, then `totalPnlPct`. `total` ranks by `totalPnlPct`, then `winRate`, then `profitRatio`. Any other value is `400` and the message lists these.
+     */
+    rank?: "winRate" | "profitRatio" | "total";
+  };
+  url: "/backtest/user/{type}/executeSweepGroup/{groupId}";
+};
+
+export type GetSweepGroupResultErrors = {
+  /**
+   * The `rank` is not one of the orders the group has; the message lists them.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * Group not found, expired, or not yours.
+   */
+  404: ResponseError;
+};
+
+export type GetSweepGroupResultError =
+  GetSweepGroupResultErrors[keyof GetSweepGroupResultErrors];
+
+export type GetSweepGroupResultResponses = {
+  /**
+   * The group as it stands now.
+   */
+  200: ExecuteSweepGroupResult;
+};
+
+export type GetSweepGroupResultResponse =
+  GetSweepGroupResultResponses[keyof GetSweepGroupResultResponses];
+
 export type ExecuteBacktestData = {
   /**
    * Execute task parameters
@@ -5883,6 +6611,7 @@ export type ExecuteBacktestData = {
     };
     offset?: LateAttachOffset;
     attachDelay?: LateAttachDuration;
+    attachContext?: AttachContext;
   };
   path: {
     /**
@@ -5903,7 +6632,8 @@ export type ExecuteBacktestData = {
 export type ExecuteBacktestErrors = {
   /**
    * Invalid request or parameters. Also returned for a `type` that cannot be executed yet
-   * (`funding`); the message names the sources that can.
+   * (`funding`); the message names the sources that can. An `attachContext` outside its
+   * limits (see `AttachContext`) is `400` too, and the message says what is wrong with it.
    *
    */
   400: ResponseError;

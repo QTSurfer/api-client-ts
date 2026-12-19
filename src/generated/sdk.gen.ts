@@ -70,6 +70,15 @@ import type {
   GetSweepRunEquityCurveData,
   GetSweepRunEquityCurveResponse,
   GetSweepRunEquityCurveError,
+  ExecuteSweepGroupData,
+  ExecuteSweepGroupResponse,
+  ExecuteSweepGroupError,
+  CancelSweepGroupData,
+  CancelSweepGroupResponse,
+  CancelSweepGroupError,
+  GetSweepGroupResultData,
+  GetSweepGroupResultResponse,
+  GetSweepGroupResultError,
   ExecuteBacktestData,
   ExecuteBacktestResponse,
   ExecuteBacktestError,
@@ -951,6 +960,11 @@ export const getPrepareStatus = <ThrowOnError extends boolean = false>(
  * parameter vector by how it did at its worst offset. It costs the grid times the number of
  * offsets, and cannot be combined with `offset` or with `walkForward`.
  *
+ * Supplying `attachContext` gives the strategy of every run the same text in `onAttach`, as
+ * it reads a notice's `data` in a live run. It is one map for the whole sweep: every offset
+ * and every walk-forward fold reads the same one. A sweep without it is the sweep it always
+ * was, with the same `sweepId`. See `AttachContext`.
+ *
  */
 export const executeSweep = <ThrowOnError extends boolean = false>(
   options: Options<ExecuteSweepData, ThrowOnError>
@@ -1157,6 +1171,177 @@ export const getSweepRunEquityCurve = <ThrowOnError extends boolean = false>(
 };
 
 /**
+ * Sweep a strategy over several of your datasets at once
+ * Runs one parameter sweep over several of your own datasets and ranks every parameter vector by
+ * how it did across all of them, not on a single one. Each dataset gets an ordinary sweep, with
+ * the same grid, the same seed and the same `baseConfig`, over the whole span of its current
+ * version, so a vector is the same vector in every dataset and the datasets can be compared on
+ * it. Nothing is prepared beforehand: the submit prepares every dataset itself.
+ *
+ * Name the datasets in exactly one of two ways: `collectionId`, optionally with
+ * `excludeDatasetIds`, or `datasetIds`. The submit resolves the selection, freezes it, and
+ * answers with the datasets it froze: for each, the version it will read and the `requestId` and
+ * `sweepId` of its own sweep. The group is those datasets, whatever happens to the collection
+ * afterwards. Adding a dataset to a collection later does not change a group already submitted.
+ *
+ * A dataset that cannot be run is never skipped silently: the submit is `400` and names every
+ * dataset that is refused and why. A group needs at least two datasets once the exclusions are
+ * taken out.
+ *
+ * Read the group with `GET .../executeSweepGroup/{groupId}`. Its leaderboard counts, per
+ * vector, how many datasets the vector made a trade in (`entries`), in how many it gained
+ * (`wins`) and how those gains and losses add up in percent (`totalPnlPct`, `profitRatio`).
+ * The `rank` query parameter chooses the order. To read one dataset's own leaderboard, plateau
+ * scores and curves, use the `requestId` and `sweepId` of that dataset with
+ * `GET /backtest/user/{type}/executeSweep/{requestId}/{sweepId}`.
+ *
+ * `offset` and `attachDelay` apply to every dataset, each as for a sweep over that dataset
+ * alone. An attach that falls outside the data of any dataset is `400` and names it. `offsets`
+ * (several attaches in one sweep) and `walkForward` cannot be combined with a group yet and
+ * are `400`. A group does not take `attachContext` yet either: it is `400` as well.
+ *
+ * The group counts as one of your running executions, however many datasets it holds.
+ *
+ * The `groupId` follows from what the group runs: the datasets and their versions, the
+ * strategy, the grid and its seed, `baseConfig`, `minTradeFloor`, the attach and the version of
+ * the platform's engine. The same submit again answers with the same `groupId` and
+ * `queued: false` and creates nothing. Naming the datasets by collection or by list, or the
+ * exclusions in another order, is the same group; one dataset more or fewer is another. A submit
+ * without a `seed` gets a new one each time, so it is a new group each time: send the `seed` you
+ * got back to repeat it.
+ *
+ */
+export const executeSweepGroup = <ThrowOnError extends boolean = false>(
+  options: Options<ExecuteSweepGroupData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).post<
+    ExecuteSweepGroupResponse,
+    ExecuteSweepGroupError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/backtest/user/{type}/executeSweepGroup",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options?.headers,
+    },
+  });
+};
+
+/**
+ * Cancel a sweep over several datasets
+ * Requests the cancellation of the group and of the sweep of every dataset in it. The group
+ * reports `status: CANCELLED` as soon as the request is accepted, and it stops counting as one
+ * of your running executions.
+ *
+ * As for a single sweep, cancelling is a request, not a stop: runs already in flight keep
+ * going until they finish. The datasets whose sweep had already finished stay in the
+ * leaderboard; the ones that were cut short add nothing to it.
+ *
+ */
+export const cancelSweepGroup = <ThrowOnError extends boolean = false>(
+  options: Options<CancelSweepGroupData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).delete<
+    CancelSweepGroupResponse,
+    CancelSweepGroupError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/backtest/user/{type}/executeSweepGroup/{groupId}",
+    ...options,
+  });
+};
+
+/**
+ * Get the progress and the leaderboard of a sweep over several datasets
+ * Returns the datasets the group froze, how far each one is, and one leaderboard entry per
+ * parameter vector, scored across the datasets.
+ *
+ * **What an entry says.** For each vector, over the datasets whose sweep has a result for it:
+ *
+ * * `entries` is the number of datasets where the vector closed at least one trade and did not
+ * abort. A position still open when the data ends, never closed, is not counted, and the row
+ * of a run does not say it was there.
+ * * `wins` is the number of entries whose `pnlPct` is above zero. An entry at exactly zero is
+ * neither a win nor a loss.
+ * * `winRate` is `wins / entries`. It is absent when the vector has no entries (`entries: 0`).
+ * It is the share of datasets where the vector gained, not the `winRate` of a run, which is
+ * the share of its trades that won.
+ * * `profitRatio` is the sum of the `pnlPct` of the entries above zero over the absolute value
+ * of the sum of the `pnlPct` of the entries below zero. It is absent when no entry lost,
+ * because there is nothing to divide by, and then the vector ranks as the best. It is
+ * absent too when the vector has no entries (`entries: 0`), and such a vector ranks below
+ * every vector that has one. `entries` tells the two apart.
+ * * `totalPnlPct` is the sum of `pnlPct` over the entries.
+ * * `aborted` is `true` when any dataset's run of the vector aborted.
+ *
+ * No field of an entry is ever `null`: one that has no value is left out.
+ *
+ * Every sum is of `pnlPct`, never of `pnl`: a collection mixes instruments, `pnl` is in the
+ * currency of each, and only a percentage of the funds adds up across them. `pnl` is in
+ * `byDataset` to be read one dataset at a time.
+ *
+ * **Order.** `rank` chooses the order of the leaderboard, and `rank` on each entry is its
+ * position in it. In every order a vector with at least one entry comes before one with none,
+ * and a vector aborted on any dataset comes after all the others, whatever its figures;
+ * within each of those groups the keys of the order apply, and `gridIx` ascending settles a
+ * tie on all of them. A `profitRatio` that is absent because no entry lost counts as the highest
+ * value. `winRate` (the default): `winRate`, then `profitRatio`, then `totalPnlPct`, each
+ * descending. `profitRatio`: `profitRatio`, then `winRate`, then `totalPnlPct`. `total`:
+ * `totalPnlPct`, then `winRate`, then `profitRatio`. `sweep.objective` does not enter: it
+ * orders each dataset's own sweep.
+ *
+ * **While it runs.** A vector is counted over the datasets whose sweep has ended, and only
+ * those: a group that is `RUNNING` is a leaderboard of the datasets finished so far, and it can
+ * change order as the rest arrive. `datasets` on each entry says how many it counts, and
+ * `progress` how far the group is. A dataset whose sweep ended `PARTIAL` counts with the runs
+ * it finished.
+ *
+ * **Status.** `RUNNING` while any dataset's sweep has not ended. `COMPLETED` when all of them
+ * completed. `PARTIAL` when all have ended and any did not complete, with `failed` naming
+ * each. `CANCELLED` once the group has been cancelled.
+ *
+ * Each dataset keeps its own `sweepId` and `requestId`, and its own sweep reads with
+ * `GET /backtest/user/{type}/executeSweep/{requestId}/{sweepId}`, its sensitivity and its
+ * equity curves included. The grid and the seed are the same in every dataset, so the `gridIx`
+ * of an entry is the `runIx` of its run in each of them.
+ *
+ * A group that is unknown, has expired, or is another user's is `404`. A group reported
+ * finished stops counting as one of your running executions.
+ *
+ */
+export const getSweepGroupResult = <ThrowOnError extends boolean = false>(
+  options: Options<GetSweepGroupResultData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).get<
+    GetSweepGroupResultResponse,
+    GetSweepGroupResultError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/backtest/user/{type}/executeSweepGroup/{groupId}",
+    ...options,
+  });
+};
+
+/**
  * Execute a compiled strategy against a prepared dataset
  * Enqueues an execute task that runs the strategy identified by `strategyId` over the data
  * prepared by the prepare job identified by `prepareJobId`. The instrument and date range are
@@ -1180,7 +1365,12 @@ export const getSweepRunEquityCurve = <ThrowOnError extends boolean = false>(
  * `baseConfig`, `params`) returns the same `jobId` (idempotent) while the platform computes it
  * with the same engine; after an engine upgrade it is a new job, computed again. Two
  * different `params` vectors over one prepare are two different jobs, and `9` and `9.0` are
- * the same one.
+ * the same one. Two different `attachContext` maps over one prepare are two different jobs, and
+ * the same entries in another order are the same one; a request without `attachContext` has the
+ * `jobId` it always had.
+ *
+ * Optionally takes `attachContext`: the text the strategy reads in `onAttach`, as it reads a
+ * notice's `data` in a live run. See `AttachContext`.
  *
  * The re-run is an independent execution rather than a replay of the sweep trial — the two
  * paths do not share a simulator — but they are pinned to agree: one vector run both ways
@@ -2039,6 +2229,9 @@ export const listPublicLive = <ThrowOnError extends boolean = false>(
  * add left out, `partial: true` when a value is missing. `groupBy=instrument` covers every run
  * the filters select, however many.
  *
+ * With `groupBy=run` each group is one run and has its `runInfo`, the same as in
+ * `GET /live/{runId}/paper`. A group of several runs (`strategy`) or an instrument has none.
+ *
  * Filters: `runId`, `strategyId`, `state`, `sinceMs` (runs started at or after it) and
  * `currency`. Only runs with a paper account (in `currency`, when it is given) are counted and
  * listed, so `limit` counts the groups or items answered, no page is empty, and `_links.next`
@@ -2660,6 +2853,15 @@ export const listLiveRunTrades = <ThrowOnError extends boolean = false>(
  * KPIs. It is exact for what was realised, and it is not how the instrument would have done
  * on its own: its entries depended on what the others had locked from the same account.
  *
+ * `runInfo` says what produced the run: the versions of the engine that have run it
+ * (`engineVersions`), the instant of the first data point its strategy was given
+ * (`firstDataAt`), the versions of the API and of this contract (`apiVersion`,
+ * `contractVersion`) and a fingerprint of its configuration (`configHash`). Each account says
+ * what it trades on in `effective`: its `emulator` and its `economy` (funding, fees, fee leg
+ * and percent to lock), with every default filled in. `engineVersions` and `firstDataAt` are
+ * left out for a run that was started before they were recorded, until it is started again,
+ * and `effective` can be missing from its accounts until then.
+ *
  * Polling it costs nothing when nothing changed: the answer carries an `ETag`, and sent back in
  * `If-None-Match` it gets `304` with no body. A stopped run's paper keeps being answered for as
  * long as the run exists.
@@ -2781,6 +2983,8 @@ export const getLiveRunPaperEquity = <ThrowOnError extends boolean = false>(
  *
  * `windows` gives each total its PnL over each window (`pnl`): what was realised in it, and the
  * total PnL now minus at its start.
+ *
+ * `runInfo` is the run's, the same as in `GET /live/{runId}/paper`.
  *
  * The answer carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing
  * changed. Readable as `GET /live/{runId}/paper` is.

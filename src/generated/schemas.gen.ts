@@ -1489,8 +1489,8 @@ export const ExecutionEmulatorSchema = {
   required: ["kind"],
   additionalProperties: false,
   description: `How the orders of a backtest are filled. Omit it to keep the default execution: a fill at
-the signal price with the fee rates of \`baseConfig\`. Accepted by \`executeSweep\` (walk-forward
-included) and by the \`paper\` block of a live run; \`execute\` refuses it with \`400\`.
+the signal price with the fee rates of \`baseConfig\`. Accepted by \`execute\`, by \`executeSweep\`
+(walk-forward included) and by the \`paper\` block of a live run.
 
 - \`classic\`: the default execution with a choice of fee model and slippage.
 - \`amm\`: orders are priced against a DEX pool, so their size moves the price they get. The
@@ -1520,6 +1520,245 @@ See the sweep guide for every parameter and its default.
         pool: "pumpCurve",
         maxSlippagePct: 3,
       },
+    },
+  },
+} as const;
+
+export const RunInfoSchema = {
+  type: "object",
+  description: `What produced a result: the versions that computed it, the execution it traded on, the
+funding and fees it used and a fingerprint of its configuration. It is the same block in
+the result of \`execute\`, in every view of the result of \`executeSweep\` and in the result
+of \`executeSweepGroup\`.
+
+A field that does not apply is left out; none is ever \`null\`. A result computed before the
+block existed does not carry it at all, and neither does the result of a run that failed
+before it had read its configuration.
+
+The block describes the result it is in, so it does not change when the run is read again.
+Only the \`engineVersions\` and \`emulator\` of a sweep or of a sweep group can differ between
+two reads, while it runs.
+`,
+  required: [
+    "engineVersions",
+    "apiVersion",
+    "contractVersion",
+    "emulator",
+    "economy",
+    "configHash",
+  ],
+  properties: {
+    engineVersions: {
+      type: "array",
+      description: `The versions of the engine that computed the result, each one once, in ascending order
+of version: a pre-release comes before its release, and each part is compared as a
+number, so a version ending in 9 comes before one ending in 10.
+It has more than one entry when the runs of a sweep, or the sweeps of a group, were
+computed by more than one version. It is an empty list for a sweep that has not
+produced a run yet. A version the engine cannot tell is \`unknown\`, and comes last.
+
+It is the version of the engine that did the computing, which is not necessarily the
+one the API was released with.
+`,
+      items: {
+        type: "string",
+      },
+      example: ["x.y.z"],
+    },
+    apiVersion: {
+      type: "string",
+      description: "The version of the API that accepted the request.",
+      example: "x.y.z",
+    },
+    contractVersion: {
+      type: "string",
+      description:
+        "The version of this contract, the `version` of the API description, that the API implemented when it accepted the request.",
+      example: "x.y.z",
+    },
+    emulator: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/ExecutionEmulator",
+        },
+      ],
+      description: `The execution the run traded on. Always present: \`{"kind": "classic"}\` for a run whose
+request named no emulator, which is the default execution, and otherwise the emulator
+with every default filled in, as the top-level \`emulator\` of the result gives it.
+
+Until the first run of a sweep has finished, it can be the emulator as the request
+named it; from then on it is the one the engine resolved, \`auto\` replaced by the kind
+it picked.
+`,
+    },
+    economy: {
+      $ref: "#/components/schemas/RunInfoEconomy",
+    },
+    firstDataAt: {
+      type: "integer",
+      format: "int64",
+      description: `The instant of the first data point the strategy was given, epoch milliseconds, in the
+same unit as \`attachedAt\`. With a late attach it is the first point at or after the
+cut, so it is not before \`attachedAt\`. Present on the result of an \`execute\` once the
+run has read data; a sweep and a sweep group do not carry it.
+`,
+    },
+    configHash: {
+      type: "string",
+      pattern: "^sha256:[0-9a-f]{64}$",
+      description: `A fingerprint of the configuration the result was made with: \`sha256:\` followed by 64
+lower case hexadecimal digits. Two results with the same value were asked the same
+question.
+
+It is made of the strategy, the data and its range, the execution emulator, the
+funding, fees and sizing, the strategy parameters of an \`execute\` or the plan, the
+seed and the minimum number of trades of a sweep, the \`attachContext\`, the offset or
+\`offsets\`, and the walk-forward settings. For a sweep group the datasets it froze (the
+dataset, its version and its range) stand in for the one set of data.
+
+It is made of the values the run used, not of the text of the request: leaving out a
+setting that has a default and sending that default give the same value, and so do
+sending the same object with its keys in another order and writing \`100\` or \`100.0\`.
+The versions of the engine, the API and this contract are not among its inputs, so an
+upgrade does not change it by itself: a different value after an upgrade means that a
+value the run used changed, such as a default the platform fills in. \`engineVersions\`
+says which engine answered. It does not depend on who asked. It is not a secret and
+not a signature: it says nothing about the result itself.
+`,
+      example:
+        "sha256:0f2b8c6e4a1d93b7c5e0a8f4d2b6c1e97a3f5d8b0c2e4a6f8b1d3c5e7a9f0b24",
+    },
+  },
+} as const;
+
+export const RunInfoEconomySchema = {
+  type: "object",
+  description: `The funding, fees and sizing the run used, with every default filled in. The fees are the
+ones the execution charged, which are the emulator's when it brings its own:
+
+- with the \`classic\` emulator (which \`auto\` with \`venue: cex\` stands for) and its default
+  \`feeModel\`, \`fixed\`, \`buyFee\` and \`sellFee\` are its own \`buyFeeRate\` and \`sellFeeRate\`
+  when its \`params\` give them, and otherwise the rate the run has for that side
+  (\`buyFeeRate\`, \`sellFeeRate\` or \`feeRate\`);
+- with the \`classic\` emulator and a \`feeModel\` that has no rate per side (\`makerTaker\`),
+  there are no \`buyFee\` or \`sellFee\`: its \`makerRate\` and \`takerRate\` are in the \`params\`
+  of the \`emulator\` of the same block. \`feeLeg\` is the run's own;
+- an emulator that prices a pool (\`amm\`, or \`auto\` with \`venue: dex\`) charges its own
+  fees, in the quote asset, so there are no \`buyFee\` or \`sellFee\` and \`feeLeg\` is \`QUOTE\`;
+- in a sweep, a field that a parameter of the sweep sets for each run (a plan that varies
+  \`lockPcnt\`, \`amnt\`, \`backtestFunding\`, \`backtestFeeRate\`, \`backtestBuyFeeRate\`,
+  \`backtestSellFeeRate\` or \`backtestFeeLeg\`) is left out, as the runs differ in it.
+`,
+  properties: {
+    funding: {
+      type: "number",
+      format: "double",
+      description: "The funds the run started with.",
+    },
+    buyFee: {
+      type: "number",
+      format: "double",
+      description:
+        "The fee rate of a buy, a decimal fraction (`0.001` is 0.1%): the one charged, which is the `buyFeeRate` of the `classic` emulator when its `params` give one. Absent when the emulator's `params` hold the fees.",
+    },
+    sellFee: {
+      type: "number",
+      format: "double",
+      description:
+        "The fee rate of a sell, a decimal fraction: the one charged, which is the `sellFeeRate` of the `classic` emulator when its `params` give one. Absent when the emulator's `params` hold the fees.",
+    },
+    feeLeg: {
+      type: "string",
+      enum: ["RECEIVED", "QUOTE", "BASE"],
+      description: "The asset the fees are charged in.",
+    },
+    percentAmountToLock: {
+      type: "number",
+      format: "double",
+      description:
+        "The share of the account each entry locks, in percent. `100` for a run that locks everything that is free, which is what a run does when its request sets none.",
+    },
+  },
+} as const;
+
+export const PaperRunInfoSchema = {
+  type: "object",
+  description: `What produced a paper run: the versions that have run it and a fingerprint of its
+configuration. It is the \`runInfo\` of a backtest result without \`emulator\` and \`economy\`:
+a paper run has them per account, in \`effective\` of each account of
+\`GET /live/{runId}/paper\`.
+
+A field that does not apply is left out; none is ever \`null\`. Only a run has one: a total
+over the runs of a strategy, or over an instrument, has no \`runInfo\`.
+`,
+  required: ["apiVersion", "contractVersion", "configHash"],
+  properties: {
+    engineVersions: {
+      type: "array",
+      description: `The versions of the engine that have run the run, each one once, in ascending order of
+version: a pre-release comes before its release, and each part is compared as a
+number, so a version ending in 9 comes before one ending in 10. It has more than one
+entry when the run was started again by another version. A version the engine cannot
+tell is \`unknown\`, and comes last.
+
+Left out, and never an empty list, for a run that was started before the versions were
+recorded: it has them from the next time it is started.
+`,
+      items: {
+        type: "string",
+      },
+      example: ["x.y.z"],
+    },
+    apiVersion: {
+      type: "string",
+      description: "The version of the API that answered.",
+      example: "x.y.z",
+    },
+    contractVersion: {
+      type: "string",
+      description:
+        "The version of this contract, the `version` of the API description, that the API implements.",
+      example: "x.y.z",
+    },
+    firstDataAt: {
+      type: "integer",
+      format: "int64",
+      description: `The market time of the first data point the strategy received, epoch milliseconds, in
+the same unit as the \`firstDataAt\` of a backtest. The warm-up replay counts: the data
+a run is replayed from before it starts (\`warmFrom\`) is data the strategy received, so
+\`firstDataAt\` can precede the run's start. When the run has been
+started more than once, it is the earliest of those that have read data.
+
+Left out until the run has read data, and for a run that was started before it was
+recorded: it has it from the next time it is started, and then it is the first data
+point of that start, not of the run's first one.
+`,
+    },
+    configHash: {
+      type: "string",
+      pattern: "^sha256:[0-9a-f]{64}$",
+      description: `A fingerprint of the configuration the run was started with: \`sha256:\` followed by 64
+lower case hexadecimal digits. Two runs with the same value have the same strategy and
+were started with the same \`paper\` block, without its \`output\`.
+
+It is made of the strategy and the \`paper\` block as it was stored when the run started.
+It does not cover the instruments or sources the run reads: attaching or detaching
+them never changes it, and it is the same for a run that waits and for one that reads
+any instruments, for the whole life of the run. It is made of the values and not
+of the text of the request: leaving out a setting that has a default and sending that
+default give the same value (\`initialFunding\`, the fee rates, \`feeLeg\`, \`accounts\`
+and \`emulator\`, where leaving it out is \`auto\`), and so do sending the same object
+with its keys in another order and writing \`100\` or \`100.0\`. The exception is
+\`percentAmountToLock\`: left out, the size of an entry depends on the strategy and on
+the account mode, so it is not the same as sending any value.
+
+The strategy \`params\` of the run, its name, its visibility, its stage and the \`output\`
+of its \`paper\` block are not among its inputs, nor are the versions of the engine, the
+API and this contract, so an upgrade does not change it by itself. It is not a secret
+and not a signature: it says nothing about what the run did.
+`,
+      example:
+        "sha256:0f2b8c6e4a1d93b7c5e0a8f4d2b6c1e97a3f5d8b0c2e4a6f8b1d3c5e7a9f0b24",
     },
   },
 } as const;
@@ -1595,7 +1834,53 @@ runs (\`totalRuns\`).
     attachDelay: {
       $ref: "#/components/schemas/LateAttachDuration",
     },
+    attachContext: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/AttachContext",
+        },
+      ],
+      description: `The text the strategy of every run reads in \`onAttach\`, as it reads a notice's \`data\` in
+a live run. One map for the whole sweep: with \`offsets\`, every offset reads the same
+one, and with \`walkForward\`, so does every fold. Sent, it is part of what the sweep is,
+so the same grid with another \`attachContext\` is another sweep; left out, the sweep and
+its \`sweepId\` are what they always were.
+`,
+    },
   },
+} as const;
+
+export const AttachContextSchema = {
+  type: "object",
+  description: `Text the strategy reads in \`onAttach\`, as it reads the \`data\` of a notice in a live run: a
+flat map of text to text. In a backtest or a sweep the strategy gets it from the request,
+through the same accessors as live: \`getData\`, \`hasData\`, \`getDataCount\` and \`getDataKey\`
+of the \`StrategyContext\` it is given in Java, and \`$context\` in QTScript. Without it they
+answer \`""\`, \`false\` and \`0\`, as they did before this field existed.
+
+Up to 32 entries. Each key is lower case, starts with a letter and is made of letters,
+digits and \`_\`, with parts separated by \`.\` (\`risk.score\`), up to 64 characters. Each value
+is a string of 1 to 256 characters with no control characters, so a number is sent as text
+(\`"72"\`), and what it means is for the strategy to parse. Anything else is \`400\`, and the
+message says which limit it broke. They are the limits of a notice's \`data\`.
+
+\`{}\` and \`null\` are the same as leaving the field out: no change to the job or sweep, and
+nothing echoed. The other fields of the strategy's context (\`getId\`, \`getExchange\`,
+\`getSegment\`, the instrument) are what a backtest gives it today; this field adds to them
+and replaces none.
+`,
+  additionalProperties: {
+    type: "string",
+    minLength: 1,
+    maxLength: 256,
+  },
+  maxProperties: 32,
+  examples: [
+    {
+      "risk.score": "72",
+      "risk.model": "v2",
+    },
+  ],
 } as const;
 
 export const LateAttachOffsetSchema = {
@@ -1789,6 +2074,15 @@ export const ExecuteSweepAcceptedSchema = {
       type: "string",
       description:
         "The `attachDelay` the sweep attaches at, present with `offset` or `offsets`.",
+    },
+    attachContext: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/AttachContext",
+        },
+      ],
+      description:
+        "The `attachContext` the sweep runs with, as sent. Present only when the submit carried a non-empty one.",
     },
   },
 } as const;
@@ -2405,6 +2699,24 @@ execution.
       description:
         "The `attachDelay` the sweep attached at, present with `offset`; for a sweep submitted with `offsets`, with `offsets`.",
     },
+    attachContext: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/AttachContext",
+        },
+      ],
+      description:
+        "The `attachContext` the sweep ran with, as the submit carried it. Present only for a sweep submitted with a non-empty one.",
+    },
+    runInfo: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/RunInfo",
+        },
+      ],
+      description:
+        "What produced the sweep's results, in every view of the result. It is there from the moment the sweep is accepted: its `engineVersions` fill in as the sweep's runs finish.",
+    },
     attachedAt: {
       type: "integer",
       format: "int64",
@@ -2589,6 +2901,599 @@ export const WalkForwardFoldSchema = {
       description:
         "Vectors this fold evaluated in-sample before picking its winner.",
     },
+  },
+} as const;
+
+export const ExecuteSweepGroupRequestSchema = {
+  type: "object",
+  required: ["strategyId", "sweep"],
+  description: `A sweep over several of your datasets. It takes the fields of a sweep that apply to every
+dataset (\`strategyId\`, \`sweep\`, \`baseConfig\`, \`equityCurve\`, \`minTradeFloor\`, \`shards\`,
+\`offset\`, \`attachDelay\`), and names the datasets in exactly one of two ways: \`collectionId\`,
+optionally with \`excludeDatasetIds\`, or \`datasetIds\`. Sending both \`collectionId\` and
+\`datasetIds\`, or neither, is \`400\`, and so is \`excludeDatasetIds\` without \`collectionId\`.
+
+\`offsets\`, \`walkForward\` and \`attachContext\` are not accepted by a group yet and are
+\`400\`. There is no range: each dataset runs over the whole span of its current version,
+which your plan's \`maxRangeDays\` must cover.
+`,
+  properties: {
+    strategyId: {
+      $ref: "#/components/schemas/strategyId",
+    },
+    sweep: {
+      $ref: "#/components/schemas/SweepSpecRequest",
+    },
+    baseConfig: {
+      $ref: "#/components/schemas/SweepBaseConfig",
+    },
+    equityCurve: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/EquityCurveRequest",
+        },
+      ],
+      description: `Which trials keep an equity curve, in the sweep of each dataset. \`topN\` and \`topPct\`
+choose the trials by each dataset's own ranking under \`sweep.objective\`, not by the
+\`rank\` of the group. A curve is read through the sweep of that dataset.
+`,
+    },
+    minTradeFloor: {
+      type: "integer",
+      minimum: 0,
+      default: 30,
+      description:
+        "Trials below this trade count are flagged in each dataset's own sweep but remain in the results.",
+    },
+    shards: {
+      type: "integer",
+      minimum: 0,
+      default: 0,
+      description:
+        "Requested shard count of each dataset's own sweep; 0 or omitted selects automatically.",
+    },
+    collectionId: {
+      type: "string",
+      description: `Run every dataset in this collection that you have not deleted, less \`excludeDatasetIds\`.
+The selection is resolved and frozen when the group is submitted. A collection that does
+not exist, or is not yours, is \`404\`.
+`,
+      example: "dc_3f9a1c2e7b0d4a5f",
+    },
+    excludeDatasetIds: {
+      type: "array",
+      items: {
+        type: "string",
+      },
+      description: `Datasets of the collection to leave out. Only with \`collectionId\`. An id that is not in
+the collection is \`400\`, so a typo is not mistaken for an exclusion.
+`,
+      example: ["ds_c41d07ab9e5f2638"],
+    },
+    datasetIds: {
+      type: "array",
+      minItems: 2,
+      items: {
+        type: "string",
+      },
+      description: `The datasets to run, one by one. Each must exist, be yours, not be deleted and have a
+ready current version.
+`,
+      example: ["ds_3f9a1c2e7b0d4a5f", "ds_8e2b4f19c6a03d7e"],
+    },
+    offset: {
+      $ref: "#/components/schemas/LateAttachOffset",
+    },
+    attachDelay: {
+      $ref: "#/components/schemas/LateAttachDuration",
+    },
+  },
+} as const;
+
+export const SweepGroupDatasetSchema = {
+  type: "object",
+  description: `One dataset of a group, as it was frozen when the group was submitted: the version it reads
+and its span are those of that moment, whatever happens to the dataset afterwards. Each one
+has its own ordinary sweep, \`sweepId\` under \`requestId\`, which
+\`GET /backtest/user/{type}/executeSweep/{requestId}/{sweepId}\` reads.
+`,
+  required: [
+    "datasetId",
+    "versionId",
+    "name",
+    "instrument",
+    "from",
+    "to",
+    "requestId",
+    "sweepId",
+  ],
+  properties: {
+    datasetId: {
+      type: "string",
+      example: "ds_3f9a1c2e7b0d4a5f",
+    },
+    versionId: {
+      type: "string",
+      description:
+        "The version of the dataset the group reads, its current one when the group was submitted.",
+      example: "dsv_8e2b4f19c6a03d7e",
+    },
+    name: {
+      type: "string",
+      description: "The name of the dataset when the group was submitted.",
+      example: "BTC 1m",
+    },
+    instrument: {
+      $ref: "#/components/schemas/Instrument",
+    },
+    from: {
+      type: "string",
+      format: "date-time",
+      description:
+        "Start of the version's data, where the sweep of this dataset starts.",
+      example: "2026-03-01T00:00:00Z",
+    },
+    to: {
+      type: "string",
+      format: "date-time",
+      description:
+        "End of the version's data, where the sweep of this dataset ends.",
+      example: "2026-03-07T00:00:00Z",
+    },
+    requestId: {
+      type: "string",
+      description:
+        "The prepare this dataset's sweep reads, as the `requestId` path parameter of the sweep routes.",
+      example: "5ikYAMIO...",
+    },
+    sweepId: {
+      type: "string",
+      description: "This dataset's own sweep, over the whole grid.",
+      example: "swp_95e47a7f0966ce11",
+    },
+    status: {
+      type: "string",
+      enum: ["RUNNING", "COMPLETED", "PARTIAL", "CANCELLED"],
+      description:
+        "The status of this dataset's own sweep, in the vocabulary of a sweep. Present when the group is read, not in the answer to the submit.",
+    },
+    failReason: {
+      type: "string",
+      description:
+        "Why this dataset's sweep produced less than it should, as `failReason` of a sweep. Absent when it did not fail. Present when the group is read.",
+    },
+  },
+} as const;
+
+export const ExecuteSweepGroupAcceptedSchema = {
+  type: "object",
+  required: ["groupId", "queued", "datasets", "gridSize", "totalRuns", "seed"],
+  properties: {
+    groupId: {
+      type: "string",
+      description:
+        "Identifies the group in the routes that read and cancel it. It is the same for the same submit.",
+      example: "grp_5d1e0b7c93a24f68",
+    },
+    queued: {
+      type: "boolean",
+      description:
+        "False when an identical group already exists and nothing was created.",
+    },
+    datasets: {
+      type: "array",
+      description:
+        "The datasets the group froze, in ascending order of `datasetId`, whatever order they were named in. This is the list every read of the group answers with.",
+      items: {
+        $ref: "#/components/schemas/SweepGroupDataset",
+      },
+    },
+    gridSize: {
+      type: "integer",
+      minimum: 1,
+      description:
+        "The parameter vectors the grid expands to, the same in every dataset.",
+    },
+    totalRuns: {
+      type: "integer",
+      minimum: 2,
+      description:
+        "The runs of the whole group, `gridSize` times the number of datasets.",
+    },
+    seed: {
+      type: "integer",
+      format: "int64",
+      minimum: -9007199254740991,
+      maximum: 9007199254740991,
+      description:
+        "Effective seed used to expand the grid, the same for every dataset.",
+    },
+    offset: {
+      type: "string",
+      description:
+        "The `offset` every dataset attaches at, in one spelling (`1h30m` for `90m`, a date-time in UTC). Present only when the submit carried one.",
+    },
+    attachDelay: {
+      type: "string",
+      description:
+        "The `attachDelay` every dataset attaches at, present with `offset`.",
+    },
+  },
+  example: {
+    groupId: "grp_5d1e0b7c93a24f68",
+    queued: true,
+    datasets: [
+      {
+        datasetId: "ds_3f9a1c2e7b0d4a5f",
+        versionId: "dsv_8e2b4f19c6a03d7e",
+        name: "BTC 1m",
+        instrument: "BTC/USDT",
+        from: "2026-03-01T00:00:00Z",
+        to: "2026-03-07T00:00:00Z",
+        requestId: "5ikYAMIO...",
+        sweepId: "swp_95e47a7f0966ce11",
+      },
+      {
+        datasetId: "ds_8e2b4f19c6a03d7e",
+        versionId: "dsv_1c7a90d2e48b3f56",
+        name: "ETH 1m",
+        instrument: "ETH/USDT",
+        from: "2026-03-01T00:00:00Z",
+        to: "2026-03-07T00:00:00Z",
+        requestId: "9fQb2LrD...",
+        sweepId: "swp_3c1b7e90a4d25f68",
+      },
+    ],
+    gridSize: 44,
+    totalRuns: 88,
+    seed: 487221,
+    offset: "7m",
+    attachDelay: "0s",
+  },
+} as const;
+
+export const SweepGroupCellSchema = {
+  type: "object",
+  description:
+    "What one vector did on one dataset. `pnl` is in the currency of that dataset's instrument and is not added across datasets; `pnlPct` is.",
+  required: ["datasetId", "trades", "entered", "pnlPct", "pnl", "aborted"],
+  properties: {
+    datasetId: {
+      type: "string",
+      example: "ds_3f9a1c2e7b0d4a5f",
+    },
+    trades: {
+      type: "integer",
+      minimum: 0,
+      description: "Closed trades of the run. A run with none is not an entry.",
+    },
+    entered: {
+      type: "boolean",
+      description:
+        "Whether this dataset is an entry of the vector: the run did not abort and closed at least one trade. It is the rule `entries` of the vector counts by, so the cells with `entered: true` of a vector are its `entries`. With `entered: false` the `pnlPct` and `pnl` of the cell are not a gain or a loss of the vector: it did not trade on that dataset, or its run aborted.",
+    },
+    pnlPct: {
+      type: "number",
+      format: "double",
+      description:
+        "Same units as `pnlPct` of a sweep row, percent (0-100 scale).",
+    },
+    pnl: {
+      type: "number",
+      format: "double",
+      description:
+        "Absolute net PnL in the currency of this dataset's instrument.",
+    },
+    aborted: {
+      type: "boolean",
+      description: "The run aborted, so it is not an entry.",
+    },
+  },
+} as const;
+
+export const SweepGroupVectorSchema = {
+  type: "object",
+  description:
+    "One parameter vector, scored over the datasets whose sweep has a result for it. `gridIx` is its position in the grid, which is the `runIx` of its run in the sweep of every dataset.",
+  required: [
+    "rank",
+    "gridIx",
+    "params",
+    "datasets",
+    "entries",
+    "wins",
+    "totalPnlPct",
+    "aborted",
+    "byDataset",
+  ],
+  properties: {
+    rank: {
+      type: "integer",
+      minimum: 1,
+      description:
+        "Position of the vector in the order `rank` of the response chose.",
+    },
+    gridIx: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "Deterministic zero-based position of the vector in the grid, stable across datasets and ranks. In the sweep of each dataset it is the `runIx` of this vector.",
+    },
+    params: {
+      type: "object",
+      additionalProperties: true,
+      description: "The parameter values of the vector.",
+    },
+    datasets: {
+      type: "integer",
+      minimum: 1,
+      description:
+        "How many datasets have a result for the vector. Fewer than the datasets of the group while it runs, or when the sweep of a dataset ended without reaching the vector.",
+    },
+    entries: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "The datasets where the vector closed at least one trade and did not abort. A position still open when the data ends, never closed, does not count.",
+    },
+    wins: {
+      type: "integer",
+      minimum: 0,
+      description: "The entries whose `pnlPct` is above zero.",
+    },
+    winRate: {
+      type: "number",
+      format: "double",
+      minimum: 0,
+      maximum: 1,
+      description: `\`wins\` over \`entries\`: the share of datasets where the vector gained. Absent when the vector has no entries (\`entries: 0\`); never \`null\`. It is not the \`winRate\` of a sweep row, which is the share of one run's trades that won.`,
+    },
+    profitRatio: {
+      type: "number",
+      format: "double",
+      minimum: 0,
+      description:
+        "The sum of the `pnlPct` of the entries above zero over the absolute value of the sum of the `pnlPct` of the entries below zero. Absent when no entry lost, which ranks as the best ratio, and absent when the vector has no entries (`entries: 0`), which ranks below every vector that has one; never `null`.",
+    },
+    totalPnlPct: {
+      type: "number",
+      format: "double",
+      description:
+        "The sum of `pnlPct` over the entries, in percent. A sum of percentages of the funds of each run, not a compounded figure.",
+    },
+    aborted: {
+      type: "boolean",
+      description: `\`true\` when the run of the vector aborted on any dataset. Such a vector comes after all the others in every order.`,
+    },
+    byDataset: {
+      type: "array",
+      description:
+        "The vector's result on each dataset that has one, in the order of `datasets` of the response.",
+      items: {
+        $ref: "#/components/schemas/SweepGroupCell",
+      },
+    },
+  },
+} as const;
+
+export const ExecuteSweepGroupResultSchema = {
+  type: "object",
+  required: [
+    "groupId",
+    "status",
+    "rank",
+    "datasets",
+    "progress",
+    "leaderboardSize",
+    "truncated",
+    "leaderboard",
+  ],
+  properties: {
+    groupId: {
+      type: "string",
+      example: "grp_5d1e0b7c93a24f68",
+    },
+    status: {
+      type: "string",
+      enum: ["RUNNING", "COMPLETED", "PARTIAL", "CANCELLED"],
+      description: `\`RUNNING\` while the sweep of any dataset has not ended. \`COMPLETED\` when every dataset's sweep completed. \`PARTIAL\` when all have ended and any did not complete: \`failed\` names them, and the leaderboard still counts the results they produced. \`CANCELLED\` after \`DELETE\`. The leaderboard counts the datasets whose sweep has ended, so it is partial while the group runs.`,
+    },
+    rank: {
+      type: "string",
+      enum: ["winRate", "profitRatio", "total"],
+      description:
+        "The order the leaderboard is in, the one asked for in `rank` or `winRate` by default.",
+    },
+    datasets: {
+      type: "array",
+      description:
+        "The datasets the group froze, in ascending order of `datasetId`, each with the `status` and `failReason` of its own sweep.",
+      items: {
+        $ref: "#/components/schemas/SweepGroupDataset",
+      },
+    },
+    progress: {
+      type: "object",
+      required: ["datasetsDone", "datasets", "runsDone", "runs"],
+      description: "How far the group is.",
+      properties: {
+        datasetsDone: {
+          type: "integer",
+          minimum: 0,
+          description: "The datasets whose sweep has ended, however it ended.",
+        },
+        datasets: {
+          type: "integer",
+          minimum: 2,
+          description: "The datasets of the group.",
+        },
+        runsDone: {
+          type: "integer",
+          format: "int64",
+          minimum: 0,
+          description: "Runs finished across the sweeps of all datasets.",
+        },
+        runs: {
+          type: "integer",
+          format: "int64",
+          minimum: 2,
+          description:
+            "The runs of the whole group, `gridSize` times `datasets`.",
+        },
+      },
+    },
+    leaderboardSize: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "The parameter vectors with a result on at least one dataset, in all: the size of the leaderboard before it is limited.",
+    },
+    truncated: {
+      type: "boolean",
+      description:
+        "True only when the leaderboard is limited and shows fewer vectors than `leaderboardSize`.",
+    },
+    leaderboard: {
+      type: "array",
+      description: "One entry per parameter vector, in the order `rank` says.",
+      items: {
+        $ref: "#/components/schemas/SweepGroupVector",
+      },
+    },
+    runInfo: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/RunInfo",
+        },
+      ],
+      description:
+        "What produced the group's results. `engineVersions` is every version that computed a run of any dataset's sweep, each one once; `configHash` is the fingerprint of the group's configuration over the datasets it froze.",
+    },
+    failed: {
+      type: "array",
+      description:
+        "Present when `status` is `PARTIAL`: one entry for each dataset whose sweep did not complete.",
+      items: {
+        type: "object",
+        required: ["datasetId", "reason"],
+        properties: {
+          datasetId: {
+            type: "string",
+            example: "ds_8e2b4f19c6a03d7e",
+          },
+          reason: {
+            type: "string",
+            description:
+              "Why that dataset's sweep did not complete, as its `failReason`.",
+            example: "Failed to load/configure strategy",
+          },
+        },
+      },
+    },
+  },
+  example: {
+    groupId: "grp_5d1e0b7c93a24f68",
+    status: "COMPLETED",
+    rank: "winRate",
+    datasets: [
+      {
+        datasetId: "ds_3f9a1c2e7b0d4a5f",
+        versionId: "dsv_8e2b4f19c6a03d7e",
+        name: "BTC 1m",
+        instrument: "BTC/USDT",
+        from: "2026-03-01T00:00:00Z",
+        to: "2026-03-07T00:00:00Z",
+        requestId: "5ikYAMIO...",
+        sweepId: "swp_95e47a7f0966ce11",
+        status: "COMPLETED",
+      },
+      {
+        datasetId: "ds_8e2b4f19c6a03d7e",
+        versionId: "dsv_1c7a90d2e48b3f56",
+        name: "ETH 1m",
+        instrument: "ETH/USDT",
+        from: "2026-03-01T00:00:00Z",
+        to: "2026-03-07T00:00:00Z",
+        requestId: "9fQb2LrD...",
+        sweepId: "swp_3c1b7e90a4d25f68",
+        status: "COMPLETED",
+      },
+    ],
+    progress: {
+      datasetsDone: 2,
+      datasets: 2,
+      runsDone: 88,
+      runs: 88,
+    },
+    leaderboardSize: 44,
+    truncated: false,
+    leaderboard: [
+      {
+        rank: 1,
+        gridIx: 30,
+        params: {
+          rsiPeriod: 22,
+          useTrendFilter: true,
+        },
+        datasets: 2,
+        entries: 2,
+        wins: 2,
+        winRate: 1,
+        totalPnlPct: 3.1,
+        aborted: false,
+        byDataset: [
+          {
+            datasetId: "ds_3f9a1c2e7b0d4a5f",
+            trades: 58,
+            entered: true,
+            pnlPct: 1.9,
+            pnl: 190,
+            aborted: false,
+          },
+          {
+            datasetId: "ds_8e2b4f19c6a03d7e",
+            trades: 41,
+            entered: true,
+            pnlPct: 1.2,
+            pnl: 120,
+            aborted: false,
+          },
+        ],
+      },
+      {
+        rank: 2,
+        gridIx: 12,
+        params: {
+          rsiPeriod: 13,
+          useTrendFilter: true,
+        },
+        datasets: 2,
+        entries: 2,
+        wins: 1,
+        winRate: 0.5,
+        profitRatio: 2.5,
+        totalPnlPct: 1.8,
+        aborted: false,
+        byDataset: [
+          {
+            datasetId: "ds_3f9a1c2e7b0d4a5f",
+            trades: 64,
+            entered: true,
+            pnlPct: 3,
+            pnl: 300,
+            aborted: false,
+          },
+          {
+            datasetId: "ds_8e2b4f19c6a03d7e",
+            trades: 37,
+            entered: true,
+            pnlPct: -1.2,
+            pnl: -120,
+            aborted: false,
+          },
+        ],
+      },
+    ],
   },
 } as const;
 
@@ -2868,6 +3773,24 @@ reading: a run that produced no trades often did so for a reason stated here.
       format: "int64",
       description:
         "The instant the late attach resolved to, epoch milliseconds: the first data point the strategy saw is the first at or after it. Present with `offset`.",
+    },
+    attachContext: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/AttachContext",
+        },
+      ],
+      description:
+        "The `attachContext` the strategy was given in `onAttach`, as sent. Absent when the request carried none, or an empty one.",
+    },
+    runInfo: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/RunInfo",
+        },
+      ],
+      description:
+        "What produced this result: the versions, the execution emulator, the funding and fees, the instant of the first data point and a fingerprint of the configuration. Present on a failed or aborted run too, with what the run knew by then.",
     },
     params: {
       type: "object",
@@ -5754,7 +6677,7 @@ export const LiveSignalPageSchema = {
 
 export const LivePaperSchema = {
   type: "object",
-  required: ["runId", "stage", "accounts"],
+  required: ["runId", "stage", "runInfo", "accounts"],
   properties: {
     runId: {
       type: "string",
@@ -5762,6 +6685,9 @@ export const LivePaperSchema = {
     stage: {
       type: "string",
       enum: ["SANDBOX", "LIVE"],
+    },
+    runInfo: {
+      $ref: "#/components/schemas/PaperRunInfo",
     },
     accounts: {
       type: "array",
@@ -5851,6 +6777,9 @@ export const LivePaperAccountSchema = {
     kpi: {
       $ref: "#/components/schemas/LivePaperKpi",
     },
+    effective: {
+      $ref: "#/components/schemas/LivePaperEffective",
+    },
     instruments: {
       type: "array",
       description:
@@ -5858,6 +6787,35 @@ export const LivePaperAccountSchema = {
       items: {
         $ref: "#/components/schemas/LivePaperInstrument",
       },
+    },
+  },
+} as const;
+
+export const LivePaperEffectiveSchema = {
+  type: "object",
+  description: `What the account trades on, as the run resolved it when it opened the account, with every
+default filled in: the \`emulator\` and the \`economy\` of a backtest's \`runInfo\`, in the same
+form. The \`paper\` block you started the run with says what you asked for; this says what
+the account does. For a run that named no emulator, or left it to the sources of the run
+(\`auto\`), it is the kind picked for this account when it opened: \`{"kind": "classic"}\`,
+the default execution, on an exchange, and the pool's on a pool.
+
+A field that does not apply is left out; none is ever \`null\`. The whole object is left out
+for an account that has not recorded it: a run that was started before it was recorded can
+lack it until it is started again.
+`,
+  properties: {
+    emulator: {
+      $ref: "#/components/schemas/ExecutionEmulator",
+    },
+    economy: {
+      allOf: [
+        {
+          $ref: "#/components/schemas/RunInfoEconomy",
+        },
+      ],
+      description:
+        "The funding, fees and sizing of this account, as it applies them. `funding` is the account's own `initialFunding`. `percentAmountToLock` is the share of the account each entry locks when the strategy does not size it itself: the one of the `paper` block, and without one the default of the account mode, 10 on a shared account and `100`, all that is free, on an account per instrument. `buyFee` and `sellFee` are the fees the account is charged: with the `classic` emulator and its default `feeModel`, `fixed`, its own `buyFeeRate` and `sellFeeRate` when its `params` give them, and otherwise the rate the run has for that side; with a `feeModel` that has no rate per side (`makerTaker`) there are none, and the `params` of the `emulator` hold them. An emulator that prices a pool brings its own fees: it has no `buyFee` or `sellFee`, and its `feeLeg` is `QUOTE`.",
     },
   },
 } as const;
@@ -6349,7 +7307,7 @@ export const LivePaperTotalSchema = {
 
 export const LivePaperSummarySchema = {
   type: "object",
-  required: ["runId", "stage", "accountMode", "totals"],
+  required: ["runId", "stage", "runInfo", "accountMode", "totals"],
   properties: {
     runId: {
       type: "string",
@@ -6357,6 +7315,9 @@ export const LivePaperSummarySchema = {
     stage: {
       type: "string",
       enum: ["SANDBOX", "LIVE"],
+    },
+    runInfo: {
+      $ref: "#/components/schemas/PaperRunInfo",
     },
     accountMode: {
       type: "string",
@@ -6569,6 +7530,15 @@ export const LivePaperRunsSummarySchema = {
             type: "string",
             enum: ["currency", "instrument"],
           },
+          runInfo: {
+            allOf: [
+              {
+                $ref: "#/components/schemas/PaperRunInfo",
+              },
+            ],
+            description:
+              "With `groupBy=run`, what produced the run. A group of several runs (`groupBy=strategy`) has none.",
+          },
           runs: {
             type: "integer",
             description: "With `groupBy=strategy`, the paper runs added.",
@@ -6697,7 +7667,7 @@ export const LivePaperRunAccountSchema = {
     "gaps",
   ],
   description:
-    "One paper account of one of your runs, as `GET /live/{runId}/paper` describes it, without its open positions and its breakdown per instrument.",
+    "One paper account of one of your runs, as `GET /live/{runId}/paper` describes it, without its open positions, its breakdown per instrument and its `effective`.",
   properties: {
     runId: {
       type: "string",

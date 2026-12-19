@@ -92,8 +92,8 @@ pluggable token stores so callers don't reinvent that plumbing.
 
 All operations are exported as standalone functions; every operation accepts an `Options` object and returns `{ data, error, response }`.
 
-The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 90 operations**
-the spec declares are exported. The rows below describe **spec version 0.128.99**, which is versioned
+The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 93 operations**
+the spec declares are exported. The rows below describe **spec version 0.128.101**, which is versioned
 independently of this package.
 
 | Function | Method | Path | Purpose |
@@ -115,12 +115,15 @@ independently of this package.
 | `getStrategyCode` | GET | `/strategy/{strategyId}/code` | Get a registered strategy's source, if you still have one to read |
 | `prepareBacktest` | POST | `/backtest/{exchangeId}/{type}/prepare` | Prepare backtest data at an allowed cadence; the `202` includes the effective cadence and a plan refusal is typed `402` |
 | `getPrepareStatus` | GET | `/backtest/{exchangeId}/{type}/prepare/{jobId}` | Get the status of a prepare job |
-| `executeSweep` | POST | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}` | Execute a parameter sweep over prepared data with optional late attach at one or more offsets. HTTP `409` can require re-registering a strategy compiled for an older platform version |
+| `executeSweep` | POST | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}` | Execute a parameter sweep over prepared data with optional late attach at one or more offsets and notice data (`attachContext`). HTTP `409` can require re-registering a strategy compiled for an older platform version |
 | `getSweepResult` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}` | Get sweep progress and results, optionally at a single offset |
 | `cancelSweep` | DELETE | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}` | Cancel a running parameter sweep |
 | `getSweepSensitivity` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}/sensitivity` | Get sweep sensitivity surfaces across offsets or at a single offset |
 | `getSweepRunEquityCurve` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}/runs/{runIx}/equityCurve` | Get one sweep trial's equity curve |
-| `executeBacktest` | POST | `/backtest/{exchangeId}/{type}/execute` | Execute a compiled strategy against a prepared dataset with optional late attach. HTTP `409` can require re-registering a strategy compiled for an older platform version |
+| `executeSweepGroup` | POST | `/backtest/user/{type}/executeSweepGroup` | Sweep a strategy over several of your datasets at once |
+| `getSweepGroupResult` | GET | `/backtest/user/{type}/executeSweepGroup/{groupId}` | Get the progress and the cross-dataset leaderboard of a sweep group |
+| `cancelSweepGroup` | DELETE | `/backtest/user/{type}/executeSweepGroup/{groupId}` | Cancel a sweep over several datasets |
+| `executeBacktest` | POST | `/backtest/{exchangeId}/{type}/execute` | Execute a compiled strategy against a prepared dataset with optional late attach and notice data (`attachContext`). HTTP `409` can require re-registering a strategy compiled for an older platform version |
 | `cancelBacktest` | DELETE | `/backtest/{exchangeId}/{type}/execute/{jobId}` | Cancel a running backtest execution |
 | `getBacktestResult` | GET | `/backtest/{exchangeId}/{type}/execute/{jobId}` | Get the result of a backtest execution job |
 | `listDatasets` | GET | `/datasets` | List datasets, optionally filtered by collection or including deleted datasets and their deletion times |
