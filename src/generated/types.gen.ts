@@ -27,10 +27,21 @@ export type ResponseError = {
    * | `INVALID_VALUE` | `400` | A number, a date or a name of the request could not be read. |
    * | `INVALID_BODY` | `400` | The request body is not JSON. |
    * | `WRONG_FIELD_TYPE` | `400` | A field of the body has a value of the wrong type. |
+   * | `MISSING_FIELD` | `400` | A field the request needs is missing. |
+   * | `VALUE_OUT_OF_RANGE` | `400` | A field holds a value outside what it accepts: too large, too small, too long, too many entries. |
+   * | `VALUE_NOT_ALLOWED` | `400` | A field holds a value it does not accept, or one that the rest of the request rules out. |
    * | `INTERNAL_ERROR` | `500` | A failure on our side; quote the reference in `message` when you ask for help. |
    *
    */
   reason?: string;
+  /**
+   * The field of the request body the error is about, as a path with its parts separated by
+   * `.` (`strategyId`, `walkForward.folds`, `baseConfig.feeRate`, `attachContext.risk`). Present
+   * only on a `400` that is about one field; it comes with a `reason`. The `message` says the
+   * same in words, so a client that does not read `field` loses nothing.
+   *
+   */
+  field?: string;
   /**
    * Whether sending the same request again can succeed. `true` for `408`, `425`, `429` and
    * every `5xx`; `false` for every other `4xx`, which fails the same way until the request
@@ -387,7 +398,69 @@ export type Account = {
    * Maximum number of instruments one live run may read at once on your plan. Starting or attaching past it is refused, with a message that names the number. Absent when your plan sets no cap.
    */
   maxLiveInstrumentsPerRun?: number;
+  /**
+   * Maximum number of live runs your plan may have running at once, sandbox trials included. Starting one past it is refused with `429` and `reason: PLAN_LIMIT`. `0` when your plan does not include live runs.
+   */
+  maxLiveRuns: number;
+  /**
+   * Maximum number of live runs your plan may keep started with no source, waiting for one (`POST /strategy/{strategyId}/live` without `sources`). `0` when your plan does not include them.
+   */
+  maxDetachedRuns: number;
+  /**
+   * The shortest sandbox trial of your plan, in minutes: the trial a live run gets when its start asks for none, and the least `sandboxMinutes` may ask for.
+   */
+  sandboxMinMinutes: number;
+  /**
+   * Maximum number of decentralized exchange pools your live runs may read at once, across all of them (a pool is one source of a run). `0` when your plan includes none.
+   */
+  maxDexPools: number;
+  /**
+   * Whether a live run of your plan may list the instruments `["*"]`, every instrument of its exchange. When it is `true` there is no `maxLiveInstrumentsPerRun`.
+   */
+  liveInstrumentWildcard: boolean;
   _links: AccountLinks;
+};
+
+/**
+ * One plan of the platform and its limits. Each limit has the meaning of the field of the same
+ * name of `Account`, which holds your own plan's: this one is what a subscriber to the plan
+ * gets. A limit that is the largest whole number has no cap of the plan.
+ *
+ */
+export type Plan = {
+  /**
+   * The plan's id, as `Account.tier` names it.
+   */
+  id: string;
+  maxExecute: number;
+  maxRangeDays: number;
+  maxSweepCartesian: number;
+  maxImportRangeHours: number;
+  maxCexImportRangeHours: number;
+  maxConcurrentImports: number;
+  maxCexHistoryDays?: number;
+  maxCexImportInstrumentsPerMonth?: number;
+  maxDatasets: number;
+  maxCollections?: number;
+  listingDelaySeconds?: number;
+  maxDatasetBytes: number;
+  maxTotalStorageBytes: number;
+  maxLiveRuns: number;
+  maxDetachedRuns: number;
+  sandboxMinMinutes: number;
+  maxDexPools: number;
+  liveInstrumentWildcard: boolean;
+  /**
+   * Absent when `liveInstrumentWildcard` is `true`, which lifts the cap.
+   */
+  maxLiveInstrumentsPerRun?: number;
+};
+
+export type PlanList = {
+  /**
+   * Every plan, from the smallest to the largest.
+   */
+  plans: Array<Plan>;
 };
 
 /**
@@ -888,6 +961,9 @@ export type SweepSpecRequest = {
 };
 
 export type SweepBaseConfig = {
+  /**
+   * The funds the run starts with, in the quote currency of the instrument it trades.
+   */
   initialFunding?: number;
   feeRate?: number;
   buyFeeRate?: number;
@@ -908,8 +984,9 @@ export type SweepBaseConfig = {
  * - `classic`: the default execution with a choice of fee model and slippage.
  * - `amm`: orders are priced against a DEX pool, so their size moves the price they get. The
  * pool's own fees apply and are charged in the quote asset: leave `feeRate`, `buyFeeRate`,
- * `sellFeeRate` and `feeLeg` out (a rate other than the default, or `feeLeg: BASE`, is `400`;
- * the default values are accepted and have no effect).
+ * `sellFeeRate` and `feeLeg` out (`feeRate` at its default and `feeLeg` as `RECEIVED` or
+ * `QUOTE` are accepted and have no effect; any `buyFeeRate` or `sellFeeRate`, any other
+ * `feeRate` and `feeLeg: BASE` are `400`).
  * - `auto`: picks one from the kind of venue. `venue: cex` is `classic`; `venue: dex` with a
  * `protocol` is `amm` for that pool, and the rules of `amm` apply.
  *
@@ -1032,7 +1109,7 @@ export type RunInfo = {
  */
 export type RunInfoEconomy = {
   /**
-   * The funds the run started with.
+   * The funds the run started with, in the quote currency of the instrument it traded: a funding of `100` is 100 units of that currency (USDT on `BTC/USDT`, SOL on a pool quoted in SOL), so the same number is a different amount on a pair quoted in another currency. For a paper account, its own quote currency.
    */
   funding?: number;
   /**
@@ -1051,6 +1128,10 @@ export type RunInfoEconomy = {
    * The share of the account each entry locks, in percent. `100` for a run that locks everything that is free, which is what a run does when its request sets none.
    */
   percentAmountToLock?: number;
+  /**
+   * The currency `funding` is counted in: the quote currency of the instrument the run traded (`USDT` on `BTC/USDT` and on `BTC/USDT:USDT`). In a sweep group, present only when every dataset's instrument has the same one. Absent when it cannot be told from the instrument, and on a paper run, whose account has its own.
+   */
+  currency?: string;
 };
 
 /**
@@ -1127,7 +1208,10 @@ export type ExecuteSweepRequest = {
   sweep: SweepSpecRequest;
   baseConfig?: SweepBaseConfig;
   /**
-   * Store signals for every trial. Keep false for normal sweeps.
+   * Has no effect today: a sweep keeps no signals of its runs, whatever is sent, and no answer of
+   * a sweep links to any. To read the signals of one run, send its `params` to `execute` with
+   * `storeSignals: true`.
+   *
    */
   storeSignals?: boolean;
   /**
@@ -1163,7 +1247,7 @@ export type ExecuteSweepRequest = {
   offsets?: Array<LateAttachOffset>;
   attachDelay?: LateAttachDuration;
   /**
-   * The text the strategy of every run reads in `onAttach`, as it reads a notice's `data` in
+   * The data the strategy of every run reads in `onAttach`, as it reads a notice's `data` in
    * a live run. One map for the whole sweep: with `offsets`, every offset reads the same
    * one, and with `walkForward`, so does every fold. Sent, it is part of what the sweep is,
    * so the same grid with another `attachContext` is another sweep; left out, the sweep and
@@ -1174,17 +1258,19 @@ export type ExecuteSweepRequest = {
 };
 
 /**
- * Text the strategy reads in `onAttach`, as it reads the `data` of a notice in a live run: a
- * flat map of text to text. In a backtest or a sweep the strategy gets it from the request,
+ * Data the strategy reads in `onAttach`, as it reads the `data` of a notice in a live run: a
+ * flat map from a key to a text, a number or a boolean. The strategy always reads text, and
+ * the result returns text (`AttachContextText`). In a backtest or a sweep the strategy gets it from the request,
  * through the same accessors as live: `getData`, `hasData`, `getDataCount` and `getDataKey`
  * of the `StrategyContext` it is given in Java, and `$context` in QTScript. Without it they
  * answer `""`, `false` and `0`, as they did before this field existed.
  *
- * Up to 32 entries. Each key is lower case, starts with a letter and is made of letters,
- * digits and `_`, with parts separated by `.` (`risk.score`), up to 64 characters. Each value
- * is a string of 1 to 256 characters with no control characters, so a number is sent as text
- * (`"72"`), and what it means is for the strategy to parse. Anything else is `400`, and the
- * message says which limit it broke. They are the limits of a notice's `data`.
+ * Up to 32 entries. Each key starts with a letter and is made of letters of either case,
+ * digits and `_`, with parts separated by `.` (`risk.score`, `delaySec`), up to 64
+ * characters. A key keeps the case it was sent in, and the strategy finds it by that exact
+ * text; two keys that differ only in case (`delaySec` and `delaysec`) are `400`. Each value
+ * is a `NoticeDataValue`. Anything else is `400`, and the message says which limit it broke.
+ * They are the limits of a notice's `data`.
  *
  * `{}` and `null` are the same as leaving the field out: no change to the job or sweep, and
  * nothing echoed. The other fields of the strategy's context (`getId`, `getExchange`,
@@ -1193,8 +1279,32 @@ export type ExecuteSweepRequest = {
  *
  */
 export type AttachContext = {
+  [key: string]: NoticeDataValue;
+};
+
+/**
+ * The `attachContext` of a request as the strategy read it: the same keys, every value as
+ * text (`NoticeDataValue` says how a number or a boolean is written).
+ *
+ */
+export type AttachContextText = {
   [key: string]: string;
 };
+
+/**
+ * A value of a notice's `data` or of `attachContext`: a text, a number or a boolean. It is kept
+ * as text, which is what the strategy reads and what every answer returns.
+ *
+ * A number is written in plain decimal form, with no exponent and no zeros at the end: `72` and
+ * `72.0` are `"72"`, `1.50` is `"1.5"` and `1.2e-5` is `"0.000012"`. A boolean is `"true"` or
+ * `"false"`. A text is kept as sent. So `72` and `"72"` are the same value, and `"72.0"`, sent as
+ * text, is another. Send as text a number with more digits than a double holds.
+ *
+ * The text has 1 to 256 characters and no control characters. An empty text, `null`, a list or
+ * an object is `400`, with the key in `field` (`data.delaySec`).
+ *
+ */
+export type NoticeDataValue = string | number | boolean;
 
 /**
  * Attach the strategy late, as live attaches it when a notice arrives: when the notice
@@ -1252,7 +1362,7 @@ export type EquityCurveOptions = {
  */
 export type EquityCurveRequest = EquityCurveOptions & {
   /**
-   * Which trials keep their per-point equity curve. `auto` retains curves only while the accumulated size stays within server limits; `topN`/`topPct` retain curves for the best-ranked trials explicitly; `none` retains no curves.
+   * Which trials keep their per-point equity curve. `topN` and `topPct` retain the curves of the trials you ask for. `auto`, the default, retains none, exactly as `none` does: a sweep submitted without `equityCurve`, or with `mode: auto`, has no `equityCurve` on any row and `GET .../runs/{runIx}/equityCurve` answers `404` for every trial. To have curves, ask for `topN` or `topPct`.
    */
   mode?: "auto" | "topN" | "topPct" | "none";
   /**
@@ -1314,9 +1424,9 @@ export type ExecuteSweepAccepted = {
    */
   attachDelay?: string;
   /**
-   * The `attachContext` the sweep runs with, as sent. Present only when the submit carried a non-empty one.
+   * The `attachContext` the sweep runs with, every value as text. Present only when the submit carried a non-empty one.
    */
-  attachContext?: AttachContext;
+  attachContext?: AttachContextText;
 };
 
 /**
@@ -1329,6 +1439,35 @@ export type WalkForwardAccepted = {
    * What this sweep actually costs, `folds × (grid size + 1)` — the in-sample runs for every fold plus each fold's one out-of-sample run. Deliberately distinct from the top-level `totalRuns`, which stays the size of the grid that was submitted.
    */
   totalRuns: number;
+};
+
+/**
+ * What a sweep would run, as `POST .../executeSweep/{requestId}/validate` answers.
+ */
+export type SweepValidation = {
+  /**
+   * The runs the sweep would make, the grid times its offsets.
+   */
+  totalRuns: number;
+  /**
+   * The parameter vectors of the grid.
+   */
+  gridSize: number;
+  /**
+   * The parts the sweep would be split into to run in parallel (the folds, for a walk-forward sweep), as `progress.shardCount` of the sweep reports them.
+   */
+  shards: number;
+  /**
+   * The sweep's offsets, smallest first. Present only when the body sends `offsets`.
+   */
+  offsets?: Array<string>;
+  /**
+   * Every offset that leaves nothing to run, in the order of `offsets`, each with the reason the sweep would give. Empty when there is none.
+   */
+  outOfRange: Array<{
+    offset: string;
+    reason: string;
+  }>;
 };
 
 /**
@@ -1350,6 +1489,18 @@ export type SweepProgress = {
    * Shards (or folds) that failed and will not be retried. Distinct from `aborted`: this counts whole units that never reported, not runs that ran badly.
    */
   failedShards: number;
+  /**
+   * Runs that finished with a result (the same number as `done`). With `failed` and `cancelled` it says how a sweep ended, run by run: on a finished sweep the three add up to `total`; while it runs, or while a cancelled one still finishes the runs in flight, they add up to less. Absent on a walk-forward sweep.
+   */
+  completed?: number;
+  /**
+   * Runs that will not give a result because they failed: those that aborted (`aborted`) and those of a shard that failed. On a sweep that ended `PARTIAL` it is every run without a result. Absent on a walk-forward sweep.
+   */
+  failed?: number;
+  /**
+   * Runs that did not run because the sweep was cancelled. `0` until a cancelled sweep has finished the runs it had in flight (`pendingShards` is `0`), and on any sweep that was not cancelled. Absent on a walk-forward sweep.
+   */
+  cancelled?: number;
   /**
    * Units whose last attempt failed on something transient — an I/O error, for example — and which are queued to be attempted again. Not counted as failures, because they have not failed yet; a sweep with a non-zero value here is still expected to complete.
    */
@@ -1653,9 +1804,9 @@ export type ExecuteSweepResult = {
    */
   attachDelay?: string;
   /**
-   * The `attachContext` the sweep ran with, as the submit carried it. Present only for a sweep submitted with a non-empty one.
+   * The `attachContext` the sweep ran with, every value as text. Present only for a sweep submitted with a non-empty one.
    */
-  attachContext?: AttachContext;
+  attachContext?: AttachContextText;
   /**
    * What produced the sweep's results, in every view of the result. It is there from the moment the sweep is accepted: its `engineVersions` fill in as the sweep's runs finish.
    */
@@ -2028,6 +2179,18 @@ export type ExecuteSweepGroupResult = {
      */
     runsDone: number;
     /**
+     * Runs with a result, across the datasets whose sweep has ended. With `runsFailed` and `runsCancelled` it says how the group ended: once every dataset's sweep has ended the three add up to `runs`; before, to less, as a dataset counts only once its sweep ends.
+     */
+    runsCompleted: number;
+    /**
+     * Runs without a result because they failed, across the datasets whose sweep has ended.
+     */
+    runsFailed: number;
+    /**
+     * Runs of the datasets whose sweep was cancelled; each counts all of its runs here.
+     */
+    runsCancelled: number;
+    /**
      * The runs of the whole group, `gridSize` times `datasets`.
      */
     runs: number;
@@ -2226,9 +2389,9 @@ export type ResultMap = {
    */
   attachedAt?: number;
   /**
-   * The `attachContext` the strategy was given in `onAttach`, as sent. Absent when the request carried none, or an empty one.
+   * The `attachContext` the strategy was given in `onAttach`, every value as text. Absent when the request carried none, or an empty one.
    */
-  attachContext?: AttachContext;
+  attachContext?: AttachContextText;
   /**
    * What produced this result: the versions, the execution emulator, the funding and fees, the instant of the first data point and a fingerprint of the configuration. Present on a failed or aborted run too, with what the run knew by then.
    */
@@ -2979,7 +3142,7 @@ export type DatasetUploadState = {
    */
   error?: string;
   /**
-   * Present when `status` is `ready` or `failed`.
+   * Always present when `status` is `ready`. On `failed` it holds only `datasetId` and `id`, and a `failed` answer can come without it: read `error`.
    */
   version?: DatasetVersion;
 };
@@ -3225,7 +3388,7 @@ export type DatasetImportState = {
    */
   error?: string;
   /**
-   * Present when `status` is `ready` or `failed`.
+   * Always present when `status` is `ready`. On `failed` it holds only `datasetId` and `id`, and a `failed` answer can come without it: read `error`.
    */
   version?: DatasetVersion;
 };
@@ -3511,7 +3674,7 @@ export type StartLiveRequest = {
    * on to others, can open as a plain WebSocket to receive this run's signals as they are produced, one JSON
    * text frame per signal, with none of the live-execution protocol around it. The URL comes back as
    * `streamUrl` in the response to this call. Available from the `sandbox` stage on, on the plans that may
-   * broadcast; any other plan gets `429`. It can be asked for **only when the run is started** (not added
+   * broadcast; any other plan gets `402`. It can be asked for **only when the run is started** (not added
    * later), and it also turns `relay` on. See the "Live execution" guide, "A plain WebSocket stream of a run".
    *
    */
@@ -3557,9 +3720,11 @@ export type StartLiveRequest = {
 };
 
 /**
- * Paper trading for this run: the same economics as a backtest's `baseConfig` (same fields,
- * defaults and limits), plus `output` and `accounts`. An empty object takes every default.
- * `emulator` takes the same object as a sweep's `baseConfig`.
+ * Paper trading for this run: the fields of a backtest's `baseConfig`, meaning the same, plus
+ * `output` and `accounts`. An empty object takes every default. A few defaults and limits are
+ * a paper run's own, and each field says which: the upper bound of `initialFunding`, the
+ * default of `percentAmountToLock`, which depends on `accounts`, and what an omitted
+ * `emulator` does. `emulator` takes the same object as a sweep's `baseConfig`.
  * By default each quote currency the run trades gets its own simulated account, opened with
  * `initialFunding` in that currency; with `accounts: instrument` each instrument gets one
  * instead. Accounts are never added together. As returned on a run, the block is
@@ -3622,13 +3787,15 @@ export type LivePaperConfig = {
    *
    * An emulator that prices a pool (`amm`, or `auto` with `venue: dex`) charges its fees in
    * the quote asset and brings its own: leave `feeRate`, `buyFeeRate`, `sellFeeRate` and
-   * `feeLeg` out (the default values are accepted and have no effect; any other rate, or
-   * `feeLeg: BASE`, is `400`). As returned on the run, a named emulator has every default
+   * `feeLeg` out (`feeRate` at its default and `feeLeg` as `RECEIVED` or `QUOTE` are accepted
+   * and have no effect; any `buyFeeRate` or `sellFeeRate`, any other `feeRate` and
+   * `feeLeg: BASE` are `400`). As returned on the run, a named emulator has every default
    * filled in, `auto` with a `venue` as the kind it picked, and `feeLeg` is `QUOTE` for a
    * pool.
    *
    * Unlike the default execution, an order of such an emulator fills on a later data point
-   * (its `landing` parameter), and an order the pool refuses is not reported: no fill and
+   * (its `landing` parameter; left out, `nextClose`, the close of the next bar, as in a backtest
+   * and in a sweep), and an order the pool refuses is not reported: no fill and
    * no trade.
    *
    */
@@ -3676,7 +3843,7 @@ export type LiveRun = {
   description?: string;
   visibility: "private" | "public";
   /**
-   * A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`.
+   * A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`. In upper case here: the `stage` of a signal (`LiveSignal`) names the same two stages in lower case, `sandbox` and `live`.
    */
   stage: "SANDBOX" | "LIVE";
   /**
@@ -3807,6 +3974,7 @@ export type SandboxMinutes = number;
 export type LiveRunDetail = LiveRun & {
   warmFrom?: WarmFrom;
   sandboxMinutes?: SandboxMinutes;
+  feed?: LiveRunFeed;
   /**
    * Epoch milliseconds of the run's last change, from any cause. It only moves forward, so of two reads of the same run the one with the larger value is the newer.
    */
@@ -3831,6 +3999,44 @@ export type LiveRunWithStream = LiveRun & {
    *
    */
   streamUrl?: string;
+  feed?: LiveRunFeed;
+};
+
+/**
+ * What feeds the run: the signal channel subscriptions that deliver sources to it, and whether
+ * anything does. Only `GET /live/{runId}` and `GET /strategy/{strategyId}/live` carry it; absent
+ * when it cannot be read at that moment, which does not change the run.
+ *
+ */
+export type LiveRunFeed = {
+  /**
+   * Whether the run has something to read: a subscription that feeds it, or a source of its own.
+   */
+  fed: boolean;
+  /**
+   * Your active subscriptions that feed this run, the oldest first. Empty when none does.
+   */
+  subscriptions: Array<{
+    subscriptionId: string;
+    channelId: string;
+    channelName: string;
+    /**
+     * The runs the subscription can feed at once.
+     */
+    maxRuns: number;
+    /**
+     * The runs it feeds now, this one included.
+     */
+    runsFed: number;
+    /**
+     * The runs it can still take, `maxRuns` minus `runsFed`.
+     */
+    slotsLeft: number;
+  }>;
+  /**
+   * Present only on a run that waits for a source (`state: WAITING`) and that nothing feeds: it will go on waiting until a subscription delivers to it or a source is attached.
+   */
+  warning?: string;
 };
 
 /**
@@ -3880,7 +4086,7 @@ export type LiveRunSummary = {
   description?: string;
   visibility: "private" | "public";
   /**
-   * A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`.
+   * A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`. In upper case here: the `stage` of a signal (`LiveSignal`) names the same two stages in lower case, `sandbox` and `live`.
    */
   stage: "SANDBOX" | "LIVE";
   /**
@@ -4175,7 +4381,7 @@ export type LivePaperAccount = {
    */
   trades: number;
   /**
-   * Times open positions were lost because the run was restarted with them open.
+   * Times open positions were lost because the run was restarted, or promoted from the sandbox to `live`, with them open.
    */
   gaps: number;
   openPositions: Array<LivePaperPosition>;
@@ -4374,7 +4580,7 @@ export type LivePaperEquityCurve = EquityCurveResult & {
    */
   measure: "equity" | "realisedPnl" | "totalPnl";
   /**
-   * Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted with them open. A gap is not a point of the curve and is not counted in `meta`.
+   * Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted or promoted with them open. A gap is not a point of the curve and is not counted in `meta`.
    */
   gaps: Array<number>;
   /**
@@ -4941,10 +5147,10 @@ export type SignalNoticeRequest = {
    */
   expiresIn?: number;
   /**
-   * Anything else you want subscribers to read with the notice, as text: up to 32 entries, each key lower case (letters, digits, `_`, parts separated by `.`, up to 64 characters) and each value 1 to 256 characters with no control characters. It is shown with the delivery, and the strategy of the run the notice feeds reads it in `onAttach` (see the Signals guide).
+   * Anything else you want subscribers to read with the notice: up to 32 entries, each key starting with a letter (letters of either case, digits, `_`, parts separated by `.`, up to 64 characters; the case is kept as sent, and two keys that differ only in case are `400`) and each value a text, a number or a boolean, kept and returned as text (`NoticeDataValue`). The rules are those of a backtest's `attachContext`. It is shown with the delivery, and the strategy of the run the notice feeds reads it in `onAttach` (see the Signals guide).
    */
   data?: {
-    [key: string]: string;
+    [key: string]: NoticeDataValue;
   };
 };
 
@@ -5245,7 +5451,9 @@ export type AuthenticateErrors = {
    */
   403: AuthTokenError;
   /**
-   * Rate limit exceeded for this API key.
+   * Too many requests in a short time. `Retry-After` says how many seconds to wait. The body is
+   * not a `ResponseError`: read the status and the headers.
+   *
    */
   429: unknown;
 };
@@ -5277,6 +5485,28 @@ export type GetAccountResponses = {
 };
 
 export type GetAccountResponse = GetAccountResponses[keyof GetAccountResponses];
+
+export type ListPlansData = {
+  body?: never;
+  headers?: {
+    /**
+     * The `ETag` of an earlier answer; the answer is `304` while nothing changed.
+     */
+    "If-None-Match"?: string;
+  };
+  path?: never;
+  query?: never;
+  url: "/plans";
+};
+
+export type ListPlansResponses = {
+  /**
+   * The plans
+   */
+  200: PlanList;
+};
+
+export type ListPlansResponse = ListPlansResponses[keyof ListPlansResponses];
 
 export type GetAccountUsageData = {
   body?: never;
@@ -6153,6 +6383,55 @@ export type ExecuteSweepResponses = {
 export type ExecuteSweepResponse =
   ExecuteSweepResponses[keyof ExecuteSweepResponses];
 
+export type ValidateSweepData = {
+  body: ExecuteSweepRequest;
+  path: {
+    exchangeId: string;
+    type: DataSourceType;
+    /**
+     * Job ID returned by `POST /backtest/{exchangeId}/{type}/prepare`.
+     */
+    requestId: string;
+  };
+  query?: never;
+  url: "/backtest/{exchangeId}/{type}/executeSweep/{requestId}/validate";
+};
+
+export type ValidateSweepErrors = {
+  /**
+   * The body would be refused by the sweep, with the same message.
+   */
+  400: ResponseError;
+  /**
+   * The strategy uses the pro indicators and your plan does not include them, as for the sweep.
+   */
+  402: PlanRequiredError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * Prepared request not found or expired.
+   */
+  404: ResponseError;
+};
+
+export type ValidateSweepError = ValidateSweepErrors[keyof ValidateSweepErrors];
+
+export type ValidateSweepResponses = {
+  /**
+   * What the sweep would run.
+   */
+  200: SweepValidation;
+};
+
+export type ValidateSweepResponse =
+  ValidateSweepResponses[keyof ValidateSweepResponses];
+
 export type CancelSweepData = {
   body?: never;
   path: {
@@ -6178,7 +6457,7 @@ export type CancelSweepErrors = {
    */
   403: InsufficientScopeError;
   /**
-   * Sweep not found.
+   * Sweep not found or expired, or submitted by another account.
    */
   404: ResponseError;
 };
@@ -6187,10 +6466,10 @@ export type CancelSweepError = CancelSweepErrors[keyof CancelSweepErrors];
 
 export type CancelSweepResponses = {
   /**
-   * Cancellation requested.
+   * Cancellation requested (`status: cancelling`), or the sweep had already ended and is left as it was (`status` is how it ended).
    */
   200: {
-    status: "cancelling";
+    status: "cancelling" | "COMPLETED" | "PARTIAL" | "CANCELLED";
     sweepId: string;
   };
 };
@@ -6241,7 +6520,7 @@ export type GetSweepResultErrors = {
    */
   403: InsufficientScopeError;
   /**
-   * Sweep not found or expired.
+   * Sweep not found or expired, or submitted by another account.
    */
   404: ResponseError;
 };
@@ -6297,7 +6576,7 @@ export type GetSweepSensitivityErrors = {
    */
   403: InsufficientScopeError;
   /**
-   * Sweep not found or expired.
+   * Sweep not found or expired, or submitted by another account.
    */
   404: ResponseError;
 };
@@ -6357,7 +6636,7 @@ export type GetSweepRunEquityCurveErrors = {
    */
   403: InsufficientScopeError;
   /**
-   * Sweep or `runIx` not found, or that trial's curve was never selected — indistinguishable from a caller's perspective.
+   * Sweep or `runIx` not found, the sweep submitted by another account, or that trial's curve was never selected — indistinguishable from a caller's perspective.
    */
   404: ResponseError;
 };
@@ -7440,8 +7719,9 @@ export type ImportDatasetErrors = {
    * history candles reach back; the requested range exceeds your tier's import
    * range ceiling; the requested range's rough size estimate exceeds your tier's row limit;
    * `collectionId` is not a text; `dex.network`/`dex.id` not one of their supported values; `dex.contract`/`dex.factory`
-   * fail basic shape validation; or, when `cadence` is omitted, `dex.id`/`dex.version`
-   * missing. Whether the pool/pair actually exists and resolves — and, for a candle
+   * fail basic shape validation; or `dex.id`/`dex.version` missing from a per-trade import
+   * (`cadence` omitted on a plan that includes the native rate, or sent for a network that has
+   * no candle source, where it is ignored). Whether the pool/pair actually exists and resolves — and, for a candle
    * `cadence`, whether that combination is actually servable on the requested `network` —
    * is checked later, asynchronously — see the `failed` status on the poll endpoint below.
    *

@@ -92,14 +92,15 @@ pluggable token stores so callers don't reinvent that plumbing.
 
 All operations are exported as standalone functions; every operation accepts an `Options` object and returns `{ data, error, response }`.
 
-The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 93 operations**
-the spec declares are exported. The rows below describe **spec version 0.128.101**, which is versioned
+The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 95 operations**
+the spec declares are exported. The rows below describe **spec version 0.128.104**, which is versioned
 independently of this package.
 
 | Function | Method | Path | Purpose |
 | -------- | ------ | ---- | ------- |
 | `authenticate` | POST | `/auth/token` | Exchange an API key for a short-lived JWT; an expiring key's `key_exp` is included |
 | `getAccount` | GET | `/account` | Read the authenticated account tier and limits, including the full-grid sweep limit and `apiKeyExpiresAt` |
+| `listPlans` | GET | `/plans` | Read the available plans and their limits without credentials |
 | `getAccountUsage` | GET | `/account/usage` | Read current resource and storage use |
 | `listExchanges` | GET | `/exchanges` | List the available exchanges |
 | `listExchangeListings` | GET | `/listings/{exchangeId}` | Read what happened to an exchange's instruments (listings and delistings) |
@@ -116,6 +117,7 @@ independently of this package.
 | `prepareBacktest` | POST | `/backtest/{exchangeId}/{type}/prepare` | Prepare backtest data at an allowed cadence; the `202` includes the effective cadence and a plan refusal is typed `402` |
 | `getPrepareStatus` | GET | `/backtest/{exchangeId}/{type}/prepare/{jobId}` | Get the status of a prepare job |
 | `executeSweep` | POST | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}` | Execute a parameter sweep over prepared data with optional late attach at one or more offsets and notice data (`attachContext`). HTTP `409` can require re-registering a strategy compiled for an older platform version |
+| `validateSweep` | POST | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/validate` | Check a prepared sweep and its offsets without starting it |
 | `getSweepResult` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}` | Get sweep progress and results, optionally at a single offset |
 | `cancelSweep` | DELETE | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}` | Cancel a running parameter sweep |
 | `getSweepSensitivity` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}/sensitivity` | Get sweep sensitivity surfaces across offsets or at a single offset |

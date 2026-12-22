@@ -1,5 +1,13 @@
 # @qtsurfer/api-client
 
+## 0.37.0
+
+### Minor Changes
+
+- Adopt OpenAPI 0.128.104. Use `listPlans` to read public plan limits and `validateSweep` to check a sweep and its offsets without running it. Account and live-run responses expose live limits and feed information. A completed sweep keeps its final status when you request cancellation.
+
+  Send numbers or booleans as well as strings in notice data and backtest or sweep attachment context. The strategy and returned context read those values as strings. Inspect field paths and reasons on validation errors and honor `Retry-After` on gateway rate limits.
+
 ## 0.36.0
 
 ### Minor Changes

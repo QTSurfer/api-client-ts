@@ -30,10 +30,22 @@ Besides the values an operation lists, these can come with any operation:
 | \`INVALID_VALUE\` | \`400\` | A number, a date or a name of the request could not be read. |
 | \`INVALID_BODY\` | \`400\` | The request body is not JSON. |
 | \`WRONG_FIELD_TYPE\` | \`400\` | A field of the body has a value of the wrong type. |
+| \`MISSING_FIELD\` | \`400\` | A field the request needs is missing. |
+| \`VALUE_OUT_OF_RANGE\` | \`400\` | A field holds a value outside what it accepts: too large, too small, too long, too many entries. |
+| \`VALUE_NOT_ALLOWED\` | \`400\` | A field holds a value it does not accept, or one that the rest of the request rules out. |
 | \`INTERNAL_ERROR\` | \`500\` | A failure on our side; quote the reference in \`message\` when you ask for help. |
 `,
       type: "string",
       example: "OUTSIDE_WINDOW",
+    },
+    field: {
+      description: `The field of the request body the error is about, as a path with its parts separated by
+\`.\` (\`strategyId\`, \`walkForward.folds\`, \`baseConfig.feeRate\`, \`attachContext.risk\`). Present
+only on a \`400\` that is about one field; it comes with a \`reason\`. The \`message\` says the
+same in words, so a client that does not read \`field\` loses nothing.
+`,
+      type: "string",
+      example: "strategyId",
     },
     retryable: {
       description: `Whether sending the same request again can succeed. \`true\` for \`408\`, \`425\`, \`429\` and
@@ -518,6 +530,11 @@ one doesn't.
     "maxDatasets",
     "maxDatasetBytes",
     "maxTotalStorageBytes",
+    "maxLiveRuns",
+    "maxDetachedRuns",
+    "sandboxMinMinutes",
+    "maxDexPools",
+    "liveInstrumentWildcard",
     "_links",
   ],
   properties: {
@@ -635,8 +652,145 @@ resource type, since they all compete for the same underlying storage. See \`GET
       description:
         "Maximum number of instruments one live run may read at once on your plan. Starting or attaching past it is refused, with a message that names the number. Absent when your plan sets no cap.",
     },
+    maxLiveRuns: {
+      type: "integer",
+      description:
+        "Maximum number of live runs your plan may have running at once, sandbox trials included. Starting one past it is refused with `429` and `reason: PLAN_LIMIT`. `0` when your plan does not include live runs.",
+      example: 0,
+    },
+    maxDetachedRuns: {
+      type: "integer",
+      description:
+        "Maximum number of live runs your plan may keep started with no source, waiting for one (`POST /strategy/{strategyId}/live` without `sources`). `0` when your plan does not include them.",
+      example: 0,
+    },
+    sandboxMinMinutes: {
+      type: "integer",
+      description:
+        "The shortest sandbox trial of your plan, in minutes: the trial a live run gets when its start asks for none, and the least `sandboxMinutes` may ask for.",
+      example: 240,
+    },
+    maxDexPools: {
+      type: "integer",
+      description:
+        "Maximum number of decentralized exchange pools your live runs may read at once, across all of them (a pool is one source of a run). `0` when your plan includes none.",
+      example: 0,
+    },
+    liveInstrumentWildcard: {
+      type: "boolean",
+      description:
+        'Whether a live run of your plan may list the instruments `["*"]`, every instrument of its exchange. When it is `true` there is no `maxLiveInstrumentsPerRun`.',
+      example: false,
+    },
     _links: {
       $ref: "#/components/schemas/AccountLinks",
+    },
+  },
+} as const;
+
+export const PlanSchema = {
+  type: "object",
+  description: `One plan of the platform and its limits. Each limit has the meaning of the field of the same
+name of \`Account\`, which holds your own plan's: this one is what a subscriber to the plan
+gets. A limit that is the largest whole number has no cap of the plan.
+`,
+  required: [
+    "id",
+    "maxExecute",
+    "maxRangeDays",
+    "maxSweepCartesian",
+    "maxImportRangeHours",
+    "maxCexImportRangeHours",
+    "maxConcurrentImports",
+    "maxDatasets",
+    "maxDatasetBytes",
+    "maxTotalStorageBytes",
+    "maxLiveRuns",
+    "maxDetachedRuns",
+    "sandboxMinMinutes",
+    "maxDexPools",
+    "liveInstrumentWildcard",
+  ],
+  properties: {
+    id: {
+      type: "string",
+      description: "The plan's id, as `Account.tier` names it.",
+      example: "free",
+    },
+    maxExecute: {
+      type: "integer",
+    },
+    maxRangeDays: {
+      type: "integer",
+    },
+    maxSweepCartesian: {
+      type: "integer",
+    },
+    maxImportRangeHours: {
+      type: "integer",
+    },
+    maxCexImportRangeHours: {
+      type: "integer",
+    },
+    maxConcurrentImports: {
+      type: "integer",
+    },
+    maxCexHistoryDays: {
+      type: "integer",
+    },
+    maxCexImportInstrumentsPerMonth: {
+      type: "integer",
+    },
+    maxDatasets: {
+      type: "integer",
+    },
+    maxCollections: {
+      type: "integer",
+    },
+    listingDelaySeconds: {
+      type: "integer",
+    },
+    maxDatasetBytes: {
+      type: "integer",
+      format: "int64",
+    },
+    maxTotalStorageBytes: {
+      type: "integer",
+      format: "int64",
+    },
+    maxLiveRuns: {
+      type: "integer",
+    },
+    maxDetachedRuns: {
+      type: "integer",
+    },
+    sandboxMinMinutes: {
+      type: "integer",
+    },
+    maxDexPools: {
+      type: "integer",
+    },
+    liveInstrumentWildcard: {
+      type: "boolean",
+    },
+    maxLiveInstrumentsPerRun: {
+      type: "integer",
+      description:
+        "Absent when `liveInstrumentWildcard` is `true`, which lifts the cap.",
+    },
+  },
+} as const;
+
+export const PlanListSchema = {
+  type: "object",
+  required: ["plans"],
+  properties: {
+    plans: {
+      type: "array",
+      description: "Every plan, from the smallest to the largest.",
+      items: {
+        $ref: "#/components/schemas/Plan",
+      },
     },
   },
 } as const;
@@ -1448,6 +1602,8 @@ export const SweepBaseConfigSchema = {
       format: "double",
       exclusiveMinimum: 0,
       default: 100,
+      description:
+        "The funds the run starts with, in the quote currency of the instrument it trades.",
     },
     feeRate: {
       type: "number",
@@ -1495,8 +1651,9 @@ the signal price with the fee rates of \`baseConfig\`. Accepted by \`execute\`, 
 - \`classic\`: the default execution with a choice of fee model and slippage.
 - \`amm\`: orders are priced against a DEX pool, so their size moves the price they get. The
   pool's own fees apply and are charged in the quote asset: leave \`feeRate\`, \`buyFeeRate\`,
-  \`sellFeeRate\` and \`feeLeg\` out (a rate other than the default, or \`feeLeg: BASE\`, is \`400\`;
-  the default values are accepted and have no effect).
+  \`sellFeeRate\` and \`feeLeg\` out (\`feeRate\` at its default and \`feeLeg\` as \`RECEIVED\` or
+  \`QUOTE\` are accepted and have no effect; any \`buyFeeRate\` or \`sellFeeRate\`, any other
+  \`feeRate\` and \`feeLeg: BASE\` are \`400\`).
 - \`auto\`: picks one from the kind of venue. \`venue: cex\` is \`classic\`; \`venue: dex\` with a
   \`protocol\` is \`amm\` for that pool, and the rules of \`amm\` apply.
 
@@ -1653,7 +1810,8 @@ ones the execution charged, which are the emulator's when it brings its own:
     funding: {
       type: "number",
       format: "double",
-      description: "The funds the run started with.",
+      description:
+        "The funds the run started with, in the quote currency of the instrument it traded: a funding of `100` is 100 units of that currency (USDT on `BTC/USDT`, SOL on a pool quoted in SOL), so the same number is a different amount on a pair quoted in another currency. For a paper account, its own quote currency.",
     },
     buyFee: {
       type: "number",
@@ -1677,6 +1835,12 @@ ones the execution charged, which are the emulator's when it brings its own:
       format: "double",
       description:
         "The share of the account each entry locks, in percent. `100` for a run that locks everything that is free, which is what a run does when its request sets none.",
+    },
+    currency: {
+      type: "string",
+      description:
+        "The currency `funding` is counted in: the quote currency of the instrument the run traded (`USDT` on `BTC/USDT` and on `BTC/USDT:USDT`). In a sweep group, present only when every dataset's instrument has the same one. Absent when it cannot be told from the instrument, and on a paper run, whose account has its own.",
+      example: "USDT",
     },
   },
 } as const;
@@ -1779,8 +1943,10 @@ export const ExecuteSweepRequestSchema = {
     storeSignals: {
       type: "boolean",
       default: false,
-      description:
-        "Store signals for every trial. Keep false for normal sweeps.",
+      description: `Has no effect today: a sweep keeps no signals of its runs, whatever is sent, and no answer of
+a sweep links to any. To read the signals of one run, send its \`params\` to \`execute\` with
+\`storeSignals: true\`.
+`,
     },
     shards: {
       type: "integer",
@@ -1840,7 +2006,7 @@ runs (\`totalRuns\`).
           $ref: "#/components/schemas/AttachContext",
         },
       ],
-      description: `The text the strategy of every run reads in \`onAttach\`, as it reads a notice's \`data\` in
+      description: `The data the strategy of every run reads in \`onAttach\`, as it reads a notice's \`data\` in
 a live run. One map for the whole sweep: with \`offsets\`, every offset reads the same
 one, and with \`walkForward\`, so does every fold. Sent, it is part of what the sweep is,
 so the same grid with another \`attachContext\` is another sweep; left out, the sweep and
@@ -1852,22 +2018,41 @@ its \`sweepId\` are what they always were.
 
 export const AttachContextSchema = {
   type: "object",
-  description: `Text the strategy reads in \`onAttach\`, as it reads the \`data\` of a notice in a live run: a
-flat map of text to text. In a backtest or a sweep the strategy gets it from the request,
+  description: `Data the strategy reads in \`onAttach\`, as it reads the \`data\` of a notice in a live run: a
+flat map from a key to a text, a number or a boolean. The strategy always reads text, and
+the result returns text (\`AttachContextText\`). In a backtest or a sweep the strategy gets it from the request,
 through the same accessors as live: \`getData\`, \`hasData\`, \`getDataCount\` and \`getDataKey\`
 of the \`StrategyContext\` it is given in Java, and \`$context\` in QTScript. Without it they
 answer \`""\`, \`false\` and \`0\`, as they did before this field existed.
 
-Up to 32 entries. Each key is lower case, starts with a letter and is made of letters,
-digits and \`_\`, with parts separated by \`.\` (\`risk.score\`), up to 64 characters. Each value
-is a string of 1 to 256 characters with no control characters, so a number is sent as text
-(\`"72"\`), and what it means is for the strategy to parse. Anything else is \`400\`, and the
-message says which limit it broke. They are the limits of a notice's \`data\`.
+Up to 32 entries. Each key starts with a letter and is made of letters of either case,
+digits and \`_\`, with parts separated by \`.\` (\`risk.score\`, \`delaySec\`), up to 64
+characters. A key keeps the case it was sent in, and the strategy finds it by that exact
+text; two keys that differ only in case (\`delaySec\` and \`delaysec\`) are \`400\`. Each value
+is a \`NoticeDataValue\`. Anything else is \`400\`, and the message says which limit it broke.
+They are the limits of a notice's \`data\`.
 
 \`{}\` and \`null\` are the same as leaving the field out: no change to the job or sweep, and
 nothing echoed. The other fields of the strategy's context (\`getId\`, \`getExchange\`,
 \`getSegment\`, the instrument) are what a backtest gives it today; this field adds to them
 and replaces none.
+`,
+  additionalProperties: {
+    $ref: "#/components/schemas/NoticeDataValue",
+  },
+  maxProperties: 32,
+  examples: [
+    {
+      "risk.score": 72,
+      "risk.model": "v2",
+    },
+  ],
+} as const;
+
+export const AttachContextTextSchema = {
+  type: "object",
+  description: `The \`attachContext\` of a request as the strategy read it: the same keys, every value as
+text (\`NoticeDataValue\` says how a number or a boolean is written).
 `,
   additionalProperties: {
     type: "string",
@@ -1879,6 +2064,33 @@ and replaces none.
     {
       "risk.score": "72",
       "risk.model": "v2",
+    },
+  ],
+} as const;
+
+export const NoticeDataValueSchema = {
+  description: `A value of a notice's \`data\` or of \`attachContext\`: a text, a number or a boolean. It is kept
+as text, which is what the strategy reads and what every answer returns.
+
+A number is written in plain decimal form, with no exponent and no zeros at the end: \`72\` and
+\`72.0\` are \`"72"\`, \`1.50\` is \`"1.5"\` and \`1.2e-5\` is \`"0.000012"\`. A boolean is \`"true"\` or
+\`"false"\`. A text is kept as sent. So \`72\` and \`"72"\` are the same value, and \`"72.0"\`, sent as
+text, is another. Send as text a number with more digits than a double holds.
+
+The text has 1 to 256 characters and no control characters. An empty text, \`null\`, a list or
+an object is \`400\`, with the key in \`field\` (\`data.delaySec\`).
+`,
+  oneOf: [
+    {
+      type: "string",
+      minLength: 1,
+      maxLength: 256,
+    },
+    {
+      type: "number",
+    },
+    {
+      type: "boolean",
     },
   ],
 } as const;
@@ -1963,7 +2175,7 @@ export const EquityCurveRequestSchema = {
           enum: ["auto", "topN", "topPct", "none"],
           default: "auto",
           description:
-            "Which trials keep their per-point equity curve. `auto` retains curves only while the accumulated size stays within server limits; `topN`/`topPct` retain curves for the best-ranked trials explicitly; `none` retains no curves.",
+            "Which trials keep their per-point equity curve. `topN` and `topPct` retain the curves of the trials you ask for. `auto`, the default, retains none, exactly as `none` does: a sweep submitted without `equityCurve`, or with `mode: auto`, has no `equityCurve` on any row and `GET .../runs/{runIx}/equityCurve` answers `404` for every trial. To have curves, ask for `topN` or `topPct`.",
         },
         n: {
           type: "integer",
@@ -2078,11 +2290,11 @@ export const ExecuteSweepAcceptedSchema = {
     attachContext: {
       allOf: [
         {
-          $ref: "#/components/schemas/AttachContext",
+          $ref: "#/components/schemas/AttachContextText",
         },
       ],
       description:
-        "The `attachContext` the sweep runs with, as sent. Present only when the submit carried a non-empty one.",
+        "The `attachContext` the sweep runs with, every value as text. Present only when the submit carried a non-empty one.",
     },
   },
 } as const;
@@ -2103,6 +2315,53 @@ export const WalkForwardAcceptedSchema = {
       type: "integer",
       description:
         "What this sweep actually costs, `folds × (grid size + 1)` — the in-sample runs for every fold plus each fold's one out-of-sample run. Deliberately distinct from the top-level `totalRuns`, which stays the size of the grid that was submitted.",
+    },
+  },
+} as const;
+
+export const SweepValidationSchema = {
+  type: "object",
+  description:
+    "What a sweep would run, as `POST .../executeSweep/{requestId}/validate` answers.",
+  required: ["totalRuns", "gridSize", "shards", "outOfRange"],
+  properties: {
+    totalRuns: {
+      type: "integer",
+      description: "The runs the sweep would make, the grid times its offsets.",
+    },
+    gridSize: {
+      type: "integer",
+      description: "The parameter vectors of the grid.",
+    },
+    shards: {
+      type: "integer",
+      description:
+        "The parts the sweep would be split into to run in parallel (the folds, for a walk-forward sweep), as `progress.shardCount` of the sweep reports them.",
+    },
+    offsets: {
+      type: "array",
+      description:
+        "The sweep's offsets, smallest first. Present only when the body sends `offsets`.",
+      items: {
+        type: "string",
+      },
+    },
+    outOfRange: {
+      type: "array",
+      description:
+        "Every offset that leaves nothing to run, in the order of `offsets`, each with the reason the sweep would give. Empty when there is none.",
+      items: {
+        type: "object",
+        required: ["offset", "reason"],
+        properties: {
+          offset: {
+            type: "string",
+          },
+          reason: {
+            type: "string",
+          },
+        },
+      },
     },
   },
 } as const;
@@ -2148,6 +2407,24 @@ export const SweepProgressSchema = {
       format: "int64",
       description:
         "Shards (or folds) that failed and will not be retried. Distinct from `aborted`: this counts whole units that never reported, not runs that ran badly.",
+    },
+    completed: {
+      type: "integer",
+      format: "int64",
+      description:
+        "Runs that finished with a result (the same number as `done`). With `failed` and `cancelled` it says how a sweep ended, run by run: on a finished sweep the three add up to `total`; while it runs, or while a cancelled one still finishes the runs in flight, they add up to less. Absent on a walk-forward sweep.",
+    },
+    failed: {
+      type: "integer",
+      format: "int64",
+      description:
+        "Runs that will not give a result because they failed: those that aborted (`aborted`) and those of a shard that failed. On a sweep that ended `PARTIAL` it is every run without a result. Absent on a walk-forward sweep.",
+    },
+    cancelled: {
+      type: "integer",
+      format: "int64",
+      description:
+        "Runs that did not run because the sweep was cancelled. `0` until a cancelled sweep has finished the runs it had in flight (`pendingShards` is `0`), and on any sweep that was not cancelled. Absent on a walk-forward sweep.",
     },
     retrying: {
       type: "integer",
@@ -2702,11 +2979,11 @@ execution.
     attachContext: {
       allOf: [
         {
-          $ref: "#/components/schemas/AttachContext",
+          $ref: "#/components/schemas/AttachContextText",
         },
       ],
       description:
-        "The `attachContext` the sweep ran with, as the submit carried it. Present only for a sweep submitted with a non-empty one.",
+        "The `attachContext` the sweep ran with, every value as text. Present only for a sweep submitted with a non-empty one.",
     },
     runInfo: {
       allOf: [
@@ -3314,7 +3591,15 @@ export const ExecuteSweepGroupResultSchema = {
     },
     progress: {
       type: "object",
-      required: ["datasetsDone", "datasets", "runsDone", "runs"],
+      required: [
+        "datasetsDone",
+        "datasets",
+        "runsDone",
+        "runsCompleted",
+        "runsFailed",
+        "runsCancelled",
+        "runs",
+      ],
       description: "How far the group is.",
       properties: {
         datasetsDone: {
@@ -3332,6 +3617,27 @@ export const ExecuteSweepGroupResultSchema = {
           format: "int64",
           minimum: 0,
           description: "Runs finished across the sweeps of all datasets.",
+        },
+        runsCompleted: {
+          type: "integer",
+          format: "int64",
+          minimum: 0,
+          description:
+            "Runs with a result, across the datasets whose sweep has ended. With `runsFailed` and `runsCancelled` it says how the group ended: once every dataset's sweep has ended the three add up to `runs`; before, to less, as a dataset counts only once its sweep ends.",
+        },
+        runsFailed: {
+          type: "integer",
+          format: "int64",
+          minimum: 0,
+          description:
+            "Runs without a result because they failed, across the datasets whose sweep has ended.",
+        },
+        runsCancelled: {
+          type: "integer",
+          format: "int64",
+          minimum: 0,
+          description:
+            "Runs of the datasets whose sweep was cancelled; each counts all of its runs here.",
         },
         runs: {
           type: "integer",
@@ -3423,6 +3729,9 @@ export const ExecuteSweepGroupResultSchema = {
       datasetsDone: 2,
       datasets: 2,
       runsDone: 88,
+      runsCompleted: 86,
+      runsFailed: 2,
+      runsCancelled: 0,
       runs: 88,
     },
     leaderboardSize: 44,
@@ -3447,7 +3756,7 @@ export const ExecuteSweepGroupResultSchema = {
             trades: 58,
             entered: true,
             pnlPct: 1.9,
-            pnl: 190,
+            pnl: 1.9,
             aborted: false,
           },
           {
@@ -3455,7 +3764,7 @@ export const ExecuteSweepGroupResultSchema = {
             trades: 41,
             entered: true,
             pnlPct: 1.2,
-            pnl: 120,
+            pnl: 1.2,
             aborted: false,
           },
         ],
@@ -3480,7 +3789,7 @@ export const ExecuteSweepGroupResultSchema = {
             trades: 64,
             entered: true,
             pnlPct: 3,
-            pnl: 300,
+            pnl: 3,
             aborted: false,
           },
           {
@@ -3488,7 +3797,7 @@ export const ExecuteSweepGroupResultSchema = {
             trades: 37,
             entered: true,
             pnlPct: -1.2,
-            pnl: -120,
+            pnl: -1.2,
             aborted: false,
           },
         ],
@@ -3777,11 +4086,11 @@ reading: a run that produced no trades often did so for a reason stated here.
     attachContext: {
       allOf: [
         {
-          $ref: "#/components/schemas/AttachContext",
+          $ref: "#/components/schemas/AttachContextText",
         },
       ],
       description:
-        "The `attachContext` the strategy was given in `onAttach`, as sent. Absent when the request carried none, or an empty one.",
+        "The `attachContext` the strategy was given in `onAttach`, every value as text. Absent when the request carried none, or an empty one.",
     },
     runInfo: {
       allOf: [
@@ -4884,7 +5193,8 @@ happened.
           $ref: "#/components/schemas/DatasetVersion",
         },
       ],
-      description: "Present when `status` is `ready` or `failed`.",
+      description:
+        "Always present when `status` is `ready`. On `failed` it holds only `datasetId` and `id`, and a `failed` answer can come without it: read `error`.",
     },
   },
 } as const;
@@ -5209,7 +5519,8 @@ Durably recorded, same as on the upload path.
           $ref: "#/components/schemas/DatasetVersion",
         },
       ],
-      description: "Present when `status` is `ready` or `failed`.",
+      description:
+        "Always present when `status` is `ready`. On `failed` it holds only `datasetId` and `id`, and a `failed` answer can come without it: read `error`.",
     },
   },
 } as const;
@@ -5639,7 +5950,7 @@ changes nothing: it always starts there. Anything other than \`true\` or \`false
 on to others, can open as a plain WebSocket to receive this run's signals as they are produced, one JSON
 text frame per signal, with none of the live-execution protocol around it. The URL comes back as
 \`streamUrl\` in the response to this call. Available from the \`sandbox\` stage on, on the plans that may
-broadcast; any other plan gets \`429\`. It can be asked for **only when the run is started** (not added
+broadcast; any other plan gets \`402\`. It can be asked for **only when the run is started** (not added
 later), and it also turns \`relay\` on. See the "Live execution" guide, "A plain WebSocket stream of a run".
 `,
     },
@@ -5698,9 +6009,11 @@ See the "Live execution" guide, "How long the sandbox lasts".
 export const LivePaperConfigSchema = {
   type: "object",
   additionalProperties: false,
-  description: `Paper trading for this run: the same economics as a backtest's \`baseConfig\` (same fields,
-defaults and limits), plus \`output\` and \`accounts\`. An empty object takes every default.
-\`emulator\` takes the same object as a sweep's \`baseConfig\`.
+  description: `Paper trading for this run: the fields of a backtest's \`baseConfig\`, meaning the same, plus
+\`output\` and \`accounts\`. An empty object takes every default. A few defaults and limits are
+a paper run's own, and each field says which: the upper bound of \`initialFunding\`, the
+default of \`percentAmountToLock\`, which depends on \`accounts\`, and what an omitted
+\`emulator\` does. \`emulator\` takes the same object as a sweep's \`baseConfig\`.
 By default each quote currency the run trades gets its own simulated account, opened with
 \`initialFunding\` in that currency; with \`accounts: instrument\` each instrument gets one
 instead. Accounts are never added together. As returned on a run, the block is
@@ -5792,13 +6105,15 @@ trades on. The block is returned as you sent it.
 
 An emulator that prices a pool (\`amm\`, or \`auto\` with \`venue: dex\`) charges its fees in
 the quote asset and brings its own: leave \`feeRate\`, \`buyFeeRate\`, \`sellFeeRate\` and
-\`feeLeg\` out (the default values are accepted and have no effect; any other rate, or
-\`feeLeg: BASE\`, is \`400\`). As returned on the run, a named emulator has every default
+\`feeLeg\` out (\`feeRate\` at its default and \`feeLeg\` as \`RECEIVED\` or \`QUOTE\` are accepted
+and have no effect; any \`buyFeeRate\` or \`sellFeeRate\`, any other \`feeRate\` and
+\`feeLeg: BASE\` are \`400\`). As returned on the run, a named emulator has every default
 filled in, \`auto\` with a \`venue\` as the kind it picked, and \`feeLeg\` is \`QUOTE\` for a
 pool.
 
 Unlike the default execution, an order of such an emulator fills on a later data point
-(its \`landing\` parameter), and an order the pool refuses is not reported: no fill and
+(its \`landing\` parameter; left out, \`nextClose\`, the close of the next bar, as in a backtest
+and in a sweep), and an order the pool refuses is not reported: no fill and
 no trade.
 `,
     },
@@ -5891,7 +6206,7 @@ export const LiveRunSchema = {
       type: "string",
       enum: ["SANDBOX", "LIVE"],
       description:
-        "A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`.",
+        "A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`. In upper case here: the `stage` of a signal (`LiveSignal`) names the same two stages in lower case, `sandbox` and `live`.",
     },
     state: {
       type: "string",
@@ -6070,6 +6385,9 @@ export const LiveRunDetailSchema = {
         sandboxMinutes: {
           $ref: "#/components/schemas/SandboxMinutes",
         },
+        feed: {
+          $ref: "#/components/schemas/LiveRunFeed",
+        },
         updatedAtMs: {
           type: "integer",
           format: "int64",
@@ -6109,9 +6427,74 @@ broadcast; absent otherwise (a plan that lets you broadcast again gets the same 
 it with \`POST /live/{runId}/stream\` if it leaks, revoke it with \`DELETE /live/{runId}/stream\`.
 `,
         },
+        feed: {
+          $ref: "#/components/schemas/LiveRunFeed",
+        },
       },
     },
   ],
+} as const;
+
+export const LiveRunFeedSchema = {
+  type: "object",
+  description: `What feeds the run: the signal channel subscriptions that deliver sources to it, and whether
+anything does. Only \`GET /live/{runId}\` and \`GET /strategy/{strategyId}/live\` carry it; absent
+when it cannot be read at that moment, which does not change the run.
+`,
+  required: ["fed", "subscriptions"],
+  properties: {
+    fed: {
+      type: "boolean",
+      description:
+        "Whether the run has something to read: a subscription that feeds it, or a source of its own.",
+    },
+    subscriptions: {
+      type: "array",
+      description:
+        "Your active subscriptions that feed this run, the oldest first. Empty when none does.",
+      items: {
+        type: "object",
+        required: [
+          "subscriptionId",
+          "channelId",
+          "channelName",
+          "maxRuns",
+          "runsFed",
+          "slotsLeft",
+        ],
+        properties: {
+          subscriptionId: {
+            type: "string",
+          },
+          channelId: {
+            type: "string",
+          },
+          channelName: {
+            type: "string",
+          },
+          maxRuns: {
+            type: "integer",
+            description: "The runs the subscription can feed at once.",
+          },
+          runsFed: {
+            type: "integer",
+            description: "The runs it feeds now, this one included.",
+          },
+          slotsLeft: {
+            type: "integer",
+            minimum: 0,
+            description:
+              "The runs it can still take, `maxRuns` minus `runsFed`.",
+          },
+        },
+      },
+    },
+    warning: {
+      type: "string",
+      description:
+        "Present only on a run that waits for a source (`state: WAITING`) and that nothing feeds: it will go on waiting until a subscription delivers to it or a source is attached.",
+    },
+  },
 } as const;
 
 export const LiveStreamUrlSchema = {
@@ -6217,7 +6600,7 @@ export const LiveRunSummarySchema = {
       type: "string",
       enum: ["SANDBOX", "LIVE"],
       description:
-        "A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`.",
+        "A new run starts `SANDBOX`, a trial of `sandboxMinutes` minutes at least, and never more than 24 hours, in which it is compared against a second execution and checked for resource use and stability. A run that passes moves to `LIVE` automatically when the trial is over. A run of a strategy that an earlier run of yours already took through the trial starts `LIVE`, unless you started it with `sandbox: true`. In upper case here: the `stage` of a signal (`LiveSignal`) names the same two stages in lower case, `sandbox` and `live`.",
     },
     state: {
       type: "string",
@@ -6766,7 +7149,7 @@ export const LivePaperAccountSchema = {
     gaps: {
       type: "integer",
       description:
-        "Times open positions were lost because the run was restarted with them open.",
+        "Times open positions were lost because the run was restarted, or promoted from the sandbox to `live`, with them open.",
     },
     openPositions: {
       type: "array",
@@ -7079,7 +7462,7 @@ export const LivePaperEquityCurveSchema = {
         gaps: {
           type: "array",
           description:
-            "Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted with them open. A gap is not a point of the curve and is not counted in `meta`.",
+            "Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted or promoted with them open. A gap is not a point of the curve and is not counted in `meta`.",
           items: {
             type: "integer",
             format: "int64",
@@ -8244,13 +8627,11 @@ export const SignalNoticeRequestSchema = {
     data: {
       type: "object",
       additionalProperties: {
-        type: "string",
-        minLength: 1,
-        maxLength: 256,
+        $ref: "#/components/schemas/NoticeDataValue",
       },
       maxProperties: 32,
       description:
-        "Anything else you want subscribers to read with the notice, as text: up to 32 entries, each key lower case (letters, digits, `_`, parts separated by `.`, up to 64 characters) and each value 1 to 256 characters with no control characters. It is shown with the delivery, and the strategy of the run the notice feeds reads it in `onAttach` (see the Signals guide).",
+        "Anything else you want subscribers to read with the notice: up to 32 entries, each key starting with a letter (letters of either case, digits, `_`, parts separated by `.`, up to 64 characters; the case is kept as sent, and two keys that differ only in case are `400`) and each value a text, a number or a boolean, kept and returned as text (`NoticeDataValue`). The rules are those of a backtest's `attachContext`. It is shown with the delivery, and the strategy of the run the notice feeds reads it in `onAttach` (see the Signals guide).",
     },
   },
 } as const;

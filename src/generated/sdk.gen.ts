@@ -11,6 +11,8 @@ import type {
   AuthenticateError,
   GetAccountData,
   GetAccountResponse,
+  ListPlansData,
+  ListPlansResponse,
   GetAccountUsageData,
   GetAccountUsageResponse,
   ListExchangesData,
@@ -58,6 +60,9 @@ import type {
   ExecuteSweepData,
   ExecuteSweepResponse,
   ExecuteSweepError,
+  ValidateSweepData,
+  ValidateSweepResponse,
+  ValidateSweepError,
   CancelSweepData,
   CancelSweepResponse,
   CancelSweepError,
@@ -367,6 +372,27 @@ export const getAccount = <ThrowOnError extends boolean = false>(
       },
     ],
     url: "/account",
+    ...options,
+  });
+};
+
+/**
+ * List the plans and their limits
+ * Every plan of the platform with its limits, from the smallest to the largest, so a client can
+ * say what a change of plan would give before making it. No credential is needed. Your own
+ * plan's limits are in `GET /account`. The answer may be cached for a minute (`Cache-Control`)
+ * and carries an `ETag`; sent back in `If-None-Match` it gets `304` while nothing changed.
+ *
+ */
+export const listPlans = <ThrowOnError extends boolean = false>(
+  options?: Options<ListPlansData, ThrowOnError>
+) => {
+  return (options?.client ?? _heyApiClient).get<
+    ListPlansResponse,
+    unknown,
+    ThrowOnError
+  >({
+    url: "/plans",
     ...options,
   });
 };
@@ -952,9 +978,11 @@ export const getPrepareStatus = <ThrowOnError extends boolean = false>(
  * question than a leaderboard: not "which parameters won", but "does re-optimizing this
  * periodically actually work". Omit the block and nothing changes, including the response.
  *
- * The cost is the reason it is opt-in rather than always on: F folds × N vectors, so a
- * 4-fold run over a 500-point grid is 2004 backtests where the plain sweep is 500. The
- * request is rejected when `folds × totalRuns` exceeds the server's sweep budget.
+ * The cost is the reason it is opt-in rather than always on: F folds × (N vectors + 1), the
+ * grid on each fold's window plus one more run, its winner on the window after it. So a
+ * 4-fold run over a 500-point grid is 4 × 501 = 2004 backtests where the plain sweep is 500.
+ * The request is rejected when `folds × grid size` exceeds the platform's ceiling on the runs
+ * of one sweep.
  *
  * Supplying `offsets` runs the same grid at several late attaches in one sweep, and ranks each
  * parameter vector by how it did at its worst offset. It costs the grid times the number of
@@ -990,8 +1018,49 @@ export const executeSweep = <ThrowOnError extends boolean = false>(
 };
 
 /**
+ * Check a parameter sweep without running it
+ * Takes the body `POST /backtest/{exchangeId}/{type}/executeSweep/{requestId}` takes, checks it
+ * the same way and says what the sweep would be, without starting anything: nothing is queued
+ * and nothing counts against your plan. A body the sweep would refuse is refused here with the
+ * same status and message.
+ *
+ * Unlike the sweep, which stops at the first offset outside the data the prepare covers, the
+ * answer lists every such offset with the reason, so all of them can be moved in one go; the
+ * rest of the answer describes the sweep as if they were inside. A `200` does not promise the
+ * sweep will be accepted: capacity and the runs you already have running are counted only
+ * when it is submitted.
+ *
+ */
+export const validateSweep = <ThrowOnError extends boolean = false>(
+  options: Options<ValidateSweepData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).post<
+    ValidateSweepResponse,
+    ValidateSweepError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/backtest/{exchangeId}/{type}/executeSweep/{requestId}/validate",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options?.headers,
+    },
+  });
+};
+
+/**
  * Cancel a running parameter sweep
  * Requests cancellation between parameter vectors. Completed rows remain readable.
+ *
+ * Only a running sweep is cancelled. A sweep that has already ended is left as it ended: the
+ * answer is `200` with its `status` (`COMPLETED`, `PARTIAL` or `CANCELLED`), so sending the
+ * request twice, or after the sweep finished, changes nothing.
  *
  * Cancelling is a request, not a stop: the sweep reports `status: CANCELLED` (and
  * `state.status: Aborted`) as soon as the request is accepted, while runs that were already
@@ -1137,9 +1206,10 @@ export const getSweepSensitivity = <ThrowOnError extends boolean = false>(
 
 /**
  * Get one sweep trial's equity curve
- * The resource a leaderboard row's `equityCurve.url` points at — only reachable when that
- * trial's curve was actually selected (`equityCurve.mode: topN` or `topPct` on the sweep
- * submission, and this trial ranked among the winners). Returns the exact same
+ * The resource a leaderboard row's `equityCurve.url` points at — only reachable when the sweep
+ * retained curves (`equityCurve.mode: topN` or `topPct` on the submission) and this trial
+ * completed with trades. A sweep with `mode: auto`, the default, or `none` retains none, and
+ * this answers `404` for every one of its trials. Returns the exact same
  * `{points|timestamps+equities, meta}` shape a plain backtest's inline `equityCurve` carries.
  *
  * Query params reshape the response the same way a plain backtest's `equityCurve` options do.
@@ -1369,7 +1439,7 @@ export const getSweepGroupResult = <ThrowOnError extends boolean = false>(
  * the same entries in another order are the same one; a request without `attachContext` has the
  * `jobId` it always had.
  *
- * Optionally takes `attachContext`: the text the strategy reads in `onAttach`, as it reads a
+ * Optionally takes `attachContext`: the data the strategy reads in `onAttach`, as it reads a
  * notice's `data` in a live run. See `AttachContext`.
  *
  * The re-run is an independent execution rather than a replay of the sweep trial — the two
@@ -2649,7 +2719,7 @@ export const revokeLiveStream = <ThrowOnError extends boolean = false>(
  * shortly afterwards and the old URL answers `404` from then on. Use it when the URL may have leaked.
  * Owner only, and only for a run that is running and was started with `stream: true` (the URL cannot be added
  * to a run later, and a revoked one cannot be brought back). The plan is checked again: a plan that may not
- * broadcast gets `429`.
+ * broadcast gets `402`.
  *
  * See the "Live execution" guide, "A plain WebSocket stream of a run".
  *
@@ -2898,9 +2968,9 @@ export const getLiveRunPaper = <ThrowOnError extends boolean = false>(
  * the life of the run, so unlike signals it has no moving window.
  *
  * It is one series of running equity: the value after every closed trade and, periodically
- * while positions are open, the value marked to market. Where the run was
- * restarted with positions open, those positions are not carried over, so the curve has no
- * value there: that moment is listed in `gaps` and is not a point of the curve.
+ * while positions are open, the value marked to market. Where positions open at a restart
+ * or a promotion were lost, the curve has no value there: that moment is listed in `gaps`
+ * and is not a point of the curve.
  *
  * A run has one account per quote currency and accounts are never summed. `currency` chooses
  * the account; it may be left out only when the run has a single account, or none yet (an
