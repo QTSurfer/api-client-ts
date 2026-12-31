@@ -1,5 +1,13 @@
 # @qtsurfer/api-client
 
+## 0.38.0
+
+### Minor Changes
+
+- Adopt OpenAPI 0.128.108. Read backtest, sweep and sweep-group history with `listBacktests`. Compare sweep results by ranked metrics, run sweep groups at several attach offsets, and preview their trial counts with `validateSweepGroup`.
+
+  Use `entryPct` for entry sizing and send either a single initial funding amount or amounts by quote currency. Paper results report lost positions and instruments without funding.
+
 ## 0.37.0
 
 ### Minor Changes

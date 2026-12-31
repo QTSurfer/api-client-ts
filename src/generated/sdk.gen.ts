@@ -51,6 +51,9 @@ import type {
   GetStrategyCodeData,
   GetStrategyCodeResponse,
   GetStrategyCodeError,
+  ListBacktestsData,
+  ListBacktestsResponse,
+  ListBacktestsError,
   PrepareBacktestData,
   PrepareBacktestResponse,
   PrepareBacktestError,
@@ -78,6 +81,9 @@ import type {
   ExecuteSweepGroupData,
   ExecuteSweepGroupResponse,
   ExecuteSweepGroupError,
+  ValidateSweepGroupData,
+  ValidateSweepGroupResponse,
+  ValidateSweepGroupError,
   CancelSweepGroupData,
   CancelSweepGroupResponse,
   CancelSweepGroupError,
@@ -884,6 +890,44 @@ export const getStrategyCode = <ThrowOnError extends boolean = false>(
 };
 
 /**
+ * List your backtests and sweeps
+ * Your own backtests, sweeps and sweep groups whose result can still be read, the last one
+ * submitted first. `kind` and `strategyId` narrow the list.
+ *
+ * **What is in it.** One entry per submit. The sweeps a group makes, one per dataset, belong
+ * to the group and are not listed; `prepare` requests are not either. A job leaves the list
+ * when its result expires, so what is listed can be opened with its `_links.result.href`.
+ * Submitting again a job that is still there answers the same id and changes nothing in the
+ * list; one that is run again, after it failed or expired, moves to its new `createdAt`.
+ * Jobs submitted before this list existed are not in it.
+ *
+ * **Status.** `status` uses one vocabulary for the three kinds, the `state.status` of a
+ * backtest. A sweep or a group that ended `PARTIAL` or `CANCELLED` is `Aborted`; its own
+ * result says which.
+ *
+ * **Pages.** Follow `_links.next.href` while it is there; the last page has no `_links`.
+ *
+ */
+export const listBacktests = <ThrowOnError extends boolean = false>(
+  options?: Options<ListBacktestsData, ThrowOnError>
+) => {
+  return (options?.client ?? _heyApiClient).get<
+    ListBacktestsResponse,
+    ListBacktestsError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/backtests",
+    ...options,
+  });
+};
+
+/**
  * Prepare backtest data
  * Enqueues a prepare task over the requested date range. Returns immediately with a `jobId`;
  * poll `GET /backtest/{exchangeId}/{type}/prepare/{jobId}` for completion.
@@ -1134,6 +1178,11 @@ export const cancelSweep = <ThrowOnError extends boolean = false>(
  * submitted with only that `offset` reads. `order=natural` stays flat: one row per run in
  * `runIx` order, each row carrying its `offset`.
  *
+ * `rank` orders the `robust` view by what each vector did **across** its offsets instead of by
+ * its worst one: the offsets where it gained, and how much, with the metrics and the rules a
+ * group applies across datasets. The three groups of entries stay. Each entry then carries
+ * those figures in `acrossOffsets`; its own fields are still the row of its worst offset.
+ *
  */
 export const getSweepResult = <ThrowOnError extends boolean = false>(
   options: Options<GetSweepResultData, ThrowOnError>
@@ -1266,9 +1315,10 @@ export const getSweepRunEquityCurve = <ThrowOnError extends boolean = false>(
  * `GET /backtest/user/{type}/executeSweep/{requestId}/{sweepId}`.
  *
  * `offset` and `attachDelay` apply to every dataset, each as for a sweep over that dataset
- * alone. An attach that falls outside the data of any dataset is `400` and names it. `offsets`
- * (several attaches in one sweep) and `walkForward` cannot be combined with a group yet and
- * are `400`. A group does not take `attachContext` yet either: it is `400` as well.
+ * alone. `offsets` runs the grid at several attaches on every dataset, and the leaderboard then
+ * scores a vector over datasets and offsets together. An attach that falls outside the data of
+ * any dataset is `400` and names it; `POST .../executeSweepGroup/validate` lists them all.
+ * `walkForward` and `attachContext` cannot be combined with a group yet and are `400`.
  *
  * The group counts as one of your running executions, however many datasets it holds.
  *
@@ -1296,6 +1346,42 @@ export const executeSweepGroup = <ThrowOnError extends boolean = false>(
       },
     ],
     url: "/backtest/user/{type}/executeSweepGroup",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options?.headers,
+    },
+  });
+};
+
+/**
+ * Check a sweep over several datasets without running it
+ * Takes the body `POST /backtest/user/{type}/executeSweepGroup` takes, checks it the same way
+ * and says what the group would be, without starting anything: nothing is prepared or queued and
+ * nothing counts against your plan. A body the group would refuse is refused here with the same
+ * status and message, with one exception: the attaches that fall outside the data of a dataset.
+ * The group is refused for them, and this lists each one with its dataset and the reason, while
+ * the rest of the answer describes the group as if they were inside.
+ *
+ * A `200` does not promise the group will be accepted: capacity and the runs you already have
+ * running are counted only when it is submitted.
+ *
+ */
+export const validateSweepGroup = <ThrowOnError extends boolean = false>(
+  options: Options<ValidateSweepGroupData, ThrowOnError>
+) => {
+  return (options.client ?? _heyApiClient).post<
+    ValidateSweepGroupResponse,
+    ValidateSweepGroupError,
+    ThrowOnError
+  >({
+    security: [
+      {
+        scheme: "bearer",
+        type: "http",
+      },
+    ],
+    url: "/backtest/user/{type}/executeSweepGroup/validate",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -1359,6 +1445,11 @@ export const cancelSweepGroup = <ThrowOnError extends boolean = false>(
  *
  * No field of an entry is ever `null`: one that has no value is left out.
  *
+ * **With `offsets`** a vector has one run per dataset and offset, and every one of them counts
+ * as a dataset does above: `entries`, `wins` and the sums are over all of them, `runs` says how
+ * many there are, and `byDataset` has one item for each, with its `offset`. `offset` in the
+ * query reads the leaderboard of one offset alone. `datasets` still counts datasets.
+ *
  * Every sum is of `pnlPct`, never of `pnl`: a collection mixes instruments, `pnl` is in the
  * currency of each, and only a percentage of the funds adds up across them. `pnl` is in
  * `byDataset` to be read one dataset at a time.
@@ -1368,10 +1459,9 @@ export const cancelSweepGroup = <ThrowOnError extends boolean = false>(
  * and a vector aborted on any dataset comes after all the others, whatever its figures;
  * within each of those groups the keys of the order apply, and `gridIx` ascending settles a
  * tie on all of them. A `profitRatio` that is absent because no entry lost counts as the highest
- * value. `winRate` (the default): `winRate`, then `profitRatio`, then `totalPnlPct`, each
- * descending. `profitRatio`: `profitRatio`, then `winRate`, then `totalPnlPct`. `total`:
- * `totalPnlPct`, then `winRate`, then `profitRatio`. `sweep.objective` does not enter: it
- * orders each dataset's own sweep.
+ * value. The keys are the metrics `rank` names, in its order and each descending, and then the
+ * ones it leaves out, in the order `winRate`, `profitRatio`, `totalPnlPct`. `sweep.objective`
+ * does not enter: it orders each dataset's own sweep.
  *
  * **While it runs.** A vector is counted over the datasets whose sweep has ended, and only
  * those: a group that is `RUNNING` is a leaderboard of the datasets finished so far, and it can
@@ -1386,7 +1476,7 @@ export const cancelSweepGroup = <ThrowOnError extends boolean = false>(
  * Each dataset keeps its own `sweepId` and `requestId`, and its own sweep reads with
  * `GET /backtest/user/{type}/executeSweep/{requestId}/{sweepId}`, its sensitivity and its
  * equity curves included. The grid and the seed are the same in every dataset, so the `gridIx`
- * of an entry is the `runIx` of its run in each of them.
+ * of an entry is the `runIx` of its run in each of them, or its `vectorIx` with `offsets`.
  *
  * A group that is unknown, has expired, or is another user's is `404`. A group reported
  * finished stops counting as one of your running executions.
@@ -1450,7 +1540,7 @@ export const getSweepGroupResult = <ThrowOnError extends boolean = false>(
  * filled in) and the run reproduces the row.
  *
  * Optionally takes `baseConfig`, the same `SweepBaseConfig` shape `executeSweep` accepts —
- * `initialFunding`, `feeRate`, `percentAmountToLock`, etc. — so the same object can be reused
+ * `initialFunding`, `feeRate`, `entryPct`, etc. — so the same object can be reused
  * against either endpoint. This endpoint has one effective fee rate rather than a sweep's
  * independent buy/sell legs: a `baseConfig` that resolves to different buy/sell rates, or sets
  * a non-default `feeLeg`, is rejected with `400` rather than silently collapsed to one side.

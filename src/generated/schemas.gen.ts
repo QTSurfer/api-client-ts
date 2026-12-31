@@ -1267,8 +1267,10 @@ the dataset instead of its current one. Defaults to the dataset's current versio
       type: "string",
       description: `Output bar cadence for the prepared range. Coarser cadences are produced on demand by
 resampling the source and kept for later requests. A target finer
-than the source, or not an exact multiple of it, returns \`400\`. What's accepted, and
-what omitting it means, depends on the source:
+than the source, or not an exact multiple of it, returns \`400\`. \`1w\` and \`1q\` bars open
+on a Monday at 00:00 UTC: \`1w\` is the week an exchange's weekly candle covers, and \`1q\` is
+13 of those weeks (91 days), not a calendar quarter. What's accepted, and what omitting
+it means, depends on the source:
 
 * Managed exchange, \`ticker\` or \`funding\` — one of \`1s\`, \`5s\`, \`1m\`, \`3m\`, \`5m\`, \`15m\`,
   \`30m\`, \`1h\`, \`2h\`, \`4h\`, \`8h\`, \`12h\`, \`1d\`, \`1w\`, \`1q\`; any other label returns \`400\`,
@@ -1594,16 +1596,44 @@ is limited to JavaScript-safe integers so generated clients can replay it exactl
   },
 } as const;
 
+export const FundingByCurrencySchema = {
+  type: "object",
+  description: `Funds by quote currency, in place of one number. Each key is a quote currency and its value the
+amount, in that currency, for what is quoted in it: \`{"SOL": 10, "WETH": 0.5}\` gives 10 SOL to
+what is quoted in SOL and 0.5 WETH to what is quoted in WETH. Nothing is converted. Currencies
+are matched whatever their case; naming one twice is refused.
+`,
+  minProperties: 1,
+  additionalProperties: {
+    type: "number",
+    format: "double",
+    exclusiveMinimum: 0,
+  },
+  example: {
+    SOL: 10,
+    WETH: 0.5,
+  },
+} as const;
+
 export const SweepBaseConfigSchema = {
   type: "object",
   properties: {
     initialFunding: {
-      type: "number",
-      format: "double",
-      exclusiveMinimum: 0,
+      description: `The funds the run starts with, in the quote currency of the instrument it trades. A number,
+or an amount per quote currency: each run takes the amount of its instrument's quote
+currency, and a request that reads an instrument the object names no amount for is a \`400\`.
+`,
       default: 100,
-      description:
-        "The funds the run starts with, in the quote currency of the instrument it trades.",
+      oneOf: [
+        {
+          type: "number",
+          format: "double",
+          exclusiveMinimum: 0,
+        },
+        {
+          $ref: "#/components/schemas/FundingByCurrency",
+        },
+      ],
     },
     feeRate: {
       type: "number",
@@ -1626,13 +1656,22 @@ export const SweepBaseConfigSchema = {
       enum: ["RECEIVED", "QUOTE", "BASE"],
       default: "RECEIVED",
     },
-    percentAmountToLock: {
+    entryPct: {
       type: "number",
       format: "double",
       exclusiveMinimum: 0,
       maximum: 100,
       description:
-        "Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. Omitted, a backtest sizes every entry with everything available.",
+        "Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. A single backtest and a sweep size entries by it the same way, as live paper does. In a backtest or a sweep, a `lockPcnt` given in the strategy's `params`, or varied by the sweep, wins over it. Omitted, a backtest sizes every entry with everything available.",
+    },
+    percentAmountToLock: {
+      type: "number",
+      format: "double",
+      exclusiveMinimum: 0,
+      maximum: 100,
+      deprecated: true,
+      description:
+        "The former name of `entryPct`, still accepted. Sending both is a `400`.",
     },
     emulator: {
       $ref: "#/components/schemas/ExecutionEmulator",
@@ -1811,7 +1850,7 @@ ones the execution charged, which are the emulator's when it brings its own:
       type: "number",
       format: "double",
       description:
-        "The funds the run started with, in the quote currency of the instrument it traded: a funding of `100` is 100 units of that currency (USDT on `BTC/USDT`, SOL on a pool quoted in SOL), so the same number is a different amount on a pair quoted in another currency. For a paper account, its own quote currency.",
+        "The funds the run started with, in the quote currency of the instrument it traded: a funding of `100` is 100 units of that currency (USDT on `BTC/USDT`, SOL on a pool quoted in SOL), so the same number is a different amount on a pair quoted in another currency. For a paper account, its own quote currency. When `initialFunding` was given by currency it is the amount of the instrument's quote currency; the `runInfo` of a sweep group has none when its datasets started with different amounts, and each entry of `datasets` says its own.",
     },
     buyFee: {
       type: "number",
@@ -1830,7 +1869,7 @@ ones the execution charged, which are the emulator's when it brings its own:
       enum: ["RECEIVED", "QUOTE", "BASE"],
       description: "The asset the fees are charged in.",
     },
-    percentAmountToLock: {
+    entryPct: {
       type: "number",
       format: "double",
       description:
@@ -1913,8 +1952,10 @@ of the text of the request: leaving out a setting that has a default and sending
 default give the same value (\`initialFunding\`, the fee rates, \`feeLeg\`, \`accounts\`
 and \`emulator\`, where leaving it out is \`auto\`), and so do sending the same object
 with its keys in another order and writing \`100\` or \`100.0\`. The exception is
-\`percentAmountToLock\`: left out, the size of an entry depends on the strategy and on
-the account mode, so it is not the same as sending any value.
+\`entryPct\`: left out, the size of an entry depends on the strategy and on
+the account mode, so it is not the same as sending any value. An \`initialFunding\` given
+by currency is not the same configuration as a number, even when every account gets
+that number.
 
 The strategy \`params\` of the run, its name, its visibility, its stage and the \`output\`
 of its \`paper\` block are not among its inputs, nor are the versions of the engine, the
@@ -2509,6 +2550,9 @@ export const SweepRunRowSchema = {
       type: "boolean",
       description: `\`true\` when the vector has a result at every offset. A vector that is not complete is ranked on the offsets finished so far, after the complete ones, and can move when the rest arrive. Present only on the entries of the \`robust\` view.`,
     },
+    acrossOffsets: {
+      $ref: "#/components/schemas/SweepAcrossOffsets",
+    },
     byOffset: {
       type: "array",
       description:
@@ -2675,6 +2719,44 @@ export const SweepRunRowSchema = {
 Selection decides how the curve travels, not whether it exists. A row may carry \`url\` alone, or \`url\` together with the points inline.
 **Read \`points\`/\`equities\` to tell whether the curve is inline — never the presence of this object, and never the absence of \`url\`.** Both mislead, and in opposite directions: this object is present on rows that carry only a pointer, and \`url\` stays present alongside an inline curve so a caller can still re-request a different transform. An inline curve is emitted on the materialisation view (\`?order=natural\`), where each row is read once; the ranked view keeps the pointer.
 When only a pointer is present, \`GET\` the \`url\` for the curve. Its own \`meta\` there is the real, possibly size-guarded outcome. This outer \`meta\` may be a declaration rather than a measurement — for a row whose curve was not promoted, the point count is derived from the trade count (one equity point per closed trade) instead of being read from the store.`,
+    },
+  },
+} as const;
+
+export const SweepAcrossOffsetsSchema = {
+  type: "object",
+  description:
+    "What one parameter vector did across the offsets it has a result for. The offsets of a sweep read the same data from different moments, so `totalPnlPct` is a figure to compare vectors with, not the return of a portfolio.",
+  required: ["entries", "wins", "totalPnlPct"],
+  properties: {
+    entries: {
+      type: "integer",
+      minimum: 0,
+      description:
+        "The offsets where it closed at least one trade and its run did not abort.",
+    },
+    wins: {
+      type: "integer",
+      minimum: 0,
+      description: "The entries with a `pnlPct` above zero.",
+    },
+    winRate: {
+      type: "number",
+      format: "double",
+      minimum: 0,
+      maximum: 1,
+      description: `\`wins\` over \`entries\`. Absent when there is no entry. It is not the \`winRate\` of a row, which is the share of one run's trades that won.`,
+    },
+    profitRatio: {
+      type: "number",
+      format: "double",
+      description:
+        "The sum of the `pnlPct` of the entries that gained over the absolute value of the sum of those that lost. Absent when no entry lost, which ranks as the highest value, and when there is no entry.",
+    },
+    totalPnlPct: {
+      type: "number",
+      format: "double",
+      description: "The sum of the `pnlPct` of the entries.",
     },
   },
 } as const;
@@ -3032,7 +3114,13 @@ execution.
       type: "string",
       enum: ["plateau", "raw"],
       description:
-        "Which ordering was actually applied, which is not always the one requested: a sweep with no stored parameter grid cannot be plateau-ranked and falls back to `raw`. Always `raw` when `order=natural`.",
+        "Which ordering was actually applied, which is not always the one requested: a sweep with no stored parameter grid cannot be plateau-ranked and falls back to `raw`. Always `raw` when `order=natural` and when `rank` was applied.",
+    },
+    rank: {
+      type: "string",
+      description:
+        "The metrics across the offsets the leaderboard is ordered by, as asked for in `rank`, without spaces. Present only when `rank` was applied.",
+      example: "winRate,totalPnlPct,profitRatio",
     },
     pbo: {
       type: "number",
@@ -3181,17 +3269,154 @@ export const WalkForwardFoldSchema = {
   },
 } as const;
 
+export const BacktestKindSchema = {
+  type: "string",
+  description:
+    "What was submitted: `backtest`, one run (`execute`); `sweep`, a parameter sweep (`executeSweep`), walk-forward included; `group`, a sweep over several datasets (`executeSweepGroup`).",
+  enum: ["backtest", "sweep", "group"],
+} as const;
+
+export const BacktestListSchema = {
+  type: "object",
+  required: ["backtests"],
+  properties: {
+    backtests: {
+      type: "array",
+      description: "The jobs, the last one submitted first.",
+      items: {
+        $ref: "#/components/schemas/BacktestSummary",
+      },
+    },
+    _links: {
+      type: "object",
+      description: "Present only when there is another page.",
+      required: ["next"],
+      properties: {
+        next: {
+          type: "object",
+          required: ["href"],
+          properties: {
+            href: {
+              type: "string",
+              description: "The path of the next page, with the same filters.",
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+export const BacktestSummarySchema = {
+  type: "object",
+  required: [
+    "id",
+    "kind",
+    "strategyId",
+    "createdAt",
+    "status",
+    "exchangeId",
+    "type",
+    "_links",
+  ],
+  properties: {
+    id: {
+      type: "string",
+      description: "The `jobId`, `sweepId` or `groupId` the submit answered.",
+    },
+    kind: {
+      $ref: "#/components/schemas/BacktestKind",
+    },
+    strategyId: {
+      type: "string",
+    },
+    createdAt: {
+      type: "string",
+      format: "date-time",
+      description: "When it was submitted.",
+    },
+    status: {
+      type: "string",
+      enum: ["New", "Started", "Completed", "Aborted", "Failed"],
+      description:
+        "How it stands now. A sweep or a group that is running is `Started`, and one that ended `PARTIAL` or `CANCELLED` is `Aborted`.",
+    },
+    exchangeId: {
+      type: "string",
+      description: "The exchange of the data, `user` for your own datasets.",
+      example: "binance",
+    },
+    type: {
+      $ref: "#/components/schemas/DataSourceType",
+    },
+    instrument: {
+      type: "string",
+      description:
+        "The instrument it ran on. Absent for a group, which runs over several datasets.",
+      example: "BTC/USDT",
+    },
+    from: {
+      type: "string",
+      format: "date-time",
+      description: "The start of its data. Absent for a group.",
+    },
+    to: {
+      type: "string",
+      format: "date-time",
+      description: "The end of its data. Absent for a group.",
+    },
+    datasets: {
+      type: "integer",
+      minimum: 1,
+      description:
+        "How many datasets a group runs over. Present only for a group.",
+    },
+    _links: {
+      type: "object",
+      required: ["result"],
+      properties: {
+        result: {
+          type: "object",
+          required: ["href"],
+          properties: {
+            href: {
+              type: "string",
+              description: "The path its status and result are read at.",
+            },
+          },
+        },
+      },
+    },
+  },
+  example: {
+    id: "4GmNN0i9",
+    kind: "backtest",
+    strategyId: "5f0c2f6e",
+    createdAt: "2026-12-22T10:15:04.512Z",
+    status: "Completed",
+    exchangeId: "binance",
+    type: "ticker",
+    instrument: "BTC/USDT",
+    from: "2026-12-01T00:00:00Z",
+    to: "2026-12-08T00:00:00Z",
+    _links: {
+      result: {
+        href: "/v1/backtest/binance/ticker/execute/4GmNN0i9",
+      },
+    },
+  },
+} as const;
+
 export const ExecuteSweepGroupRequestSchema = {
   type: "object",
   required: ["strategyId", "sweep"],
   description: `A sweep over several of your datasets. It takes the fields of a sweep that apply to every
 dataset (\`strategyId\`, \`sweep\`, \`baseConfig\`, \`equityCurve\`, \`minTradeFloor\`, \`shards\`,
-\`offset\`, \`attachDelay\`), and names the datasets in exactly one of two ways: \`collectionId\`,
+\`offset\` or \`offsets\`, \`attachDelay\`), and names the datasets in exactly one of two ways: \`collectionId\`,
 optionally with \`excludeDatasetIds\`, or \`datasetIds\`. Sending both \`collectionId\` and
 \`datasetIds\`, or neither, is \`400\`, and so is \`excludeDatasetIds\` without \`collectionId\`.
 
-\`offsets\`, \`walkForward\` and \`attachContext\` are not accepted by a group yet and are
-\`400\`. There is no range: each dataset runs over the whole span of its current version,
+\`walkForward\` and \`attachContext\` are not accepted by a group yet and are \`400\`. There is no range: each dataset runs over the whole span of its current version,
 which your plan's \`maxRangeDays\` must cover.
 `,
   properties: {
@@ -3261,9 +3486,123 @@ ready current version.
     offset: {
       $ref: "#/components/schemas/LateAttachOffset",
     },
+    offsets: {
+      type: "array",
+      minItems: 2,
+      maxItems: 16,
+      items: {
+        $ref: "#/components/schemas/LateAttachOffset",
+      },
+      description: `Several attaches in one group: the whole grid runs at each of them on every dataset, so
+the runs are the grid times the offsets times the datasets. All durations or all
+date-times, as for a sweep. Two that name the same moment count once. Not with \`offset\`.
+`,
+      example: ["0s", "1m", "7m"],
+    },
     attachDelay: {
       $ref: "#/components/schemas/LateAttachDuration",
     },
+  },
+} as const;
+
+export const SweepGroupValidationSchema = {
+  type: "object",
+  description:
+    "What a group would run, as `POST /backtest/user/{type}/executeSweepGroup/validate` answers.",
+  required: ["totalRuns", "gridSize", "datasets", "outOfRange"],
+  properties: {
+    totalRuns: {
+      type: "integer",
+      format: "int64",
+      description:
+        "The runs of the whole group, the grid times its offsets times its datasets.",
+    },
+    gridSize: {
+      type: "integer",
+      description: "The parameter vectors of the grid.",
+    },
+    datasets: {
+      type: "array",
+      description:
+        "The datasets the group would freeze now, in ascending order of `datasetId`.",
+      items: {
+        type: "object",
+        required: ["datasetId", "versionId", "from", "to"],
+        properties: {
+          datasetId: {
+            type: "string",
+          },
+          versionId: {
+            type: "string",
+          },
+          name: {
+            type: "string",
+          },
+          instrument: {
+            $ref: "#/components/schemas/Instrument",
+          },
+          from: {
+            type: "string",
+            format: "date-time",
+          },
+          to: {
+            type: "string",
+            format: "date-time",
+          },
+        },
+      },
+    },
+    offsets: {
+      type: "array",
+      description:
+        "The group's offsets, smallest first. Present only when the body sends `offsets`.",
+      items: {
+        type: "string",
+      },
+    },
+    outOfRange: {
+      type: "array",
+      description:
+        "Every offset that leaves nothing of a dataset to run, by dataset and then in the order of `offsets`, each with the reason. Empty when there is none.",
+      items: {
+        type: "object",
+        required: ["datasetId", "offset", "reason"],
+        properties: {
+          datasetId: {
+            type: "string",
+          },
+          offset: {
+            type: "string",
+          },
+          reason: {
+            type: "string",
+          },
+        },
+      },
+    },
+  },
+  example: {
+    totalRuns: 64,
+    gridSize: 4,
+    datasets: [
+      {
+        datasetId: "ds_3f9a1c2e7b0d4a5f",
+        versionId: "dsv_8e2b4f19c6a03d7e",
+        name: "BTC 1m",
+        instrument: "BTC/USDT",
+        from: "2026-03-01T00:00:00Z",
+        to: "2026-03-07T00:00:00Z",
+      },
+    ],
+    offsets: ["0s", "1m", "7m", "9d"],
+    outOfRange: [
+      {
+        datasetId: "ds_3f9a1c2e7b0d4a5f",
+        offset: "9d",
+        reason:
+          "The strategy would attach at 2026-03-10T00:00:00Z (offset 9d + attachDelay 0s), after the data ends; the data runs from 2026-03-01T00:00:00Z to 2026-03-07T00:00:00Z.",
+      },
+    ],
   },
 } as const;
 
@@ -3316,6 +3655,19 @@ has its own ordinary sweep, \`sweepId\` under \`requestId\`, which
       description:
         "End of the version's data, where the sweep of this dataset ends.",
       example: "2026-03-07T00:00:00Z",
+    },
+    currency: {
+      type: "string",
+      description:
+        "The quote currency of the dataset's instrument, the one its `pnl` and `funding` are counted in. Absent when it cannot be told from the instrument.",
+      example: "USDT",
+    },
+    funding: {
+      type: "number",
+      format: "double",
+      description:
+        "The funds each run of this dataset started with, in `currency`. Absent with it, and when the plan varies `backtestFunding`, as the runs did not share one.",
+      example: 1000,
     },
     requestId: {
       type: "string",
@@ -3375,7 +3727,7 @@ export const ExecuteSweepGroupAcceptedSchema = {
       type: "integer",
       minimum: 2,
       description:
-        "The runs of the whole group, `gridSize` times the number of datasets.",
+        "The runs of the whole group, `gridSize` times the number of datasets, times the offsets if there are any.",
     },
     seed: {
       type: "integer",
@@ -3393,7 +3745,15 @@ export const ExecuteSweepGroupAcceptedSchema = {
     attachDelay: {
       type: "string",
       description:
-        "The `attachDelay` every dataset attaches at, present with `offset`.",
+        "The `attachDelay` every dataset attaches at, present with `offset` or `offsets`.",
+    },
+    offsets: {
+      type: "array",
+      description:
+        "The offsets every dataset runs at, in one spelling each and smallest first. Present only when the submit carried them.",
+      items: {
+        type: "string",
+      },
     },
   },
   example: {
@@ -3432,12 +3792,17 @@ export const ExecuteSweepGroupAcceptedSchema = {
 export const SweepGroupCellSchema = {
   type: "object",
   description:
-    "What one vector did on one dataset. `pnl` is in the currency of that dataset's instrument and is not added across datasets; `pnlPct` is.",
+    "What one vector did on one dataset, at one offset for a group with `offsets`. `pnl` is in the currency of that dataset's instrument and is not added across datasets; `pnlPct` is.",
   required: ["datasetId", "trades", "entered", "pnlPct", "pnl", "aborted"],
   properties: {
     datasetId: {
       type: "string",
       example: "ds_3f9a1c2e7b0d4a5f",
+    },
+    offset: {
+      type: "string",
+      description:
+        "The offset the run attached at, as `offsets` of the response spells it. Present only for a group with `offsets`.",
     },
     trades: {
       type: "integer",
@@ -3471,7 +3836,7 @@ export const SweepGroupCellSchema = {
 export const SweepGroupVectorSchema = {
   type: "object",
   description:
-    "One parameter vector, scored over the datasets whose sweep has a result for it. `gridIx` is its position in the grid, which is the `runIx` of its run in the sweep of every dataset.",
+    "One parameter vector, scored over the datasets whose sweep has a result for it. `gridIx` is its position in the grid, which is the `runIx` of its run in the sweep of every dataset, or its `vectorIx` there for a group with `offsets`.",
   required: [
     "rank",
     "gridIx",
@@ -3494,7 +3859,7 @@ export const SweepGroupVectorSchema = {
       type: "integer",
       minimum: 0,
       description:
-        "Deterministic zero-based position of the vector in the grid, stable across datasets and ranks. In the sweep of each dataset it is the `runIx` of this vector.",
+        "Deterministic zero-based position of the vector in the grid, stable across datasets and ranks. In the sweep of each dataset it is the `runIx` of this vector, or its `vectorIx` for a group with `offsets`.",
     },
     params: {
       type: "object",
@@ -3507,11 +3872,17 @@ export const SweepGroupVectorSchema = {
       description:
         "How many datasets have a result for the vector. Fewer than the datasets of the group while it runs, or when the sweep of a dataset ended without reaching the vector.",
     },
+    runs: {
+      type: "integer",
+      minimum: 1,
+      description:
+        "How many runs the vector is scored over, one per dataset and offset. Present only for a group with `offsets`; without them it is `datasets`.",
+    },
     entries: {
       type: "integer",
       minimum: 0,
       description:
-        "The datasets where the vector closed at least one trade and did not abort. A position still open when the data ends, never closed, does not count.",
+        "The datasets where the vector closed at least one trade and did not abort, or with `offsets` the runs, one per dataset and offset. A position still open when the data ends, never closed, does not count.",
     },
     wins: {
       type: "integer",
@@ -3545,7 +3916,7 @@ export const SweepGroupVectorSchema = {
     byDataset: {
       type: "array",
       description:
-        "The vector's result on each dataset that has one, in the order of `datasets` of the response.",
+        "The vector's result on each dataset that has one, in the order of `datasets` of the response; with `offsets`, one item per dataset and offset, in the order of both.",
       items: {
         $ref: "#/components/schemas/SweepGroupCell",
       },
@@ -3577,9 +3948,9 @@ export const ExecuteSweepGroupResultSchema = {
     },
     rank: {
       type: "string",
-      enum: ["winRate", "profitRatio", "total"],
       description:
-        "The order the leaderboard is in, the one asked for in `rank` or `winRate` by default.",
+        "The order the leaderboard is in: what was asked for in `rank`, without spaces, or `winRate` by default.",
+      example: "winRate,totalPnlPct,profitRatio",
     },
     datasets: {
       type: "array",
@@ -3644,9 +4015,26 @@ export const ExecuteSweepGroupResultSchema = {
           format: "int64",
           minimum: 2,
           description:
-            "The runs of the whole group, `gridSize` times `datasets`.",
+            "The runs of the whole group, the grid times `datasets`, times the offsets if there are any. The query's `offset` does not change it.",
         },
       },
+    },
+    offsets: {
+      type: "array",
+      description:
+        "The offsets of the group, smallest first. Present only for a group submitted with `offsets`.",
+      items: {
+        type: "string",
+      },
+    },
+    attachDelay: {
+      type: "string",
+      description: "The delay added to every offset, present with `offsets`.",
+    },
+    offset: {
+      type: "string",
+      description:
+        "The one offset the leaderboard is made of, when the query named it.",
     },
     leaderboardSize: {
       type: "integer",
@@ -5270,7 +5658,8 @@ request wider than that ceiling is \`400\`, regardless of source type.
   asynchronously, not at request time (see \`DatasetImportState.error\`). On \`solana\`,
   which has candles only, omitted is the plan's default as candles on every plan.
 * \`cex\` — one of \`1s\`, \`5s\`, \`1m\`, \`3m\`, \`5m\`, \`15m\`, \`30m\`, \`1h\`, \`2h\`, \`4h\`, \`8h\`,
-  \`12h\`, \`1d\`, \`1w\`, \`1q\`, whether \`dataType\` is \`ticker\` or \`klines\`. Omitted = the
+  \`12h\`, \`1d\`, \`1w\`, \`1q\`, whether \`dataType\` is \`ticker\` or \`klines\`. \`1w\` and \`1q\` bars
+  open on a Monday, as in a preparation. Omitted = the
   plan's default; on a plan that includes the native rate of a source, the finest
   cadence every part of the range holds.
 
@@ -6012,7 +6401,7 @@ export const LivePaperConfigSchema = {
   description: `Paper trading for this run: the fields of a backtest's \`baseConfig\`, meaning the same, plus
 \`output\` and \`accounts\`. An empty object takes every default. A few defaults and limits are
 a paper run's own, and each field says which: the upper bound of \`initialFunding\`, the
-default of \`percentAmountToLock\`, which depends on \`accounts\`, and what an omitted
+default of \`entryPct\`, which depends on \`accounts\`, and what an omitted
 \`emulator\` does. \`emulator\` takes the same object as a sweep's \`baseConfig\`.
 By default each quote currency the run trades gets its own simulated account, opened with
 \`initialFunding\` in that currency; with \`accounts: instrument\` each instrument gets one
@@ -6022,13 +6411,37 @@ in; \`accounts\` is returned when the request gave it.
 `,
   properties: {
     initialFunding: {
-      type: "number",
-      format: "double",
-      exclusiveMinimum: 0,
-      maximum: 1000000000,
+      description: `Starting capital of each account, in that account's own quote currency. With \`accounts:
+instrument\` it is the capital of EACH instrument's account: it is never the run's total
+capital and accounts are never added together.
+
+A number, or an amount per quote currency: each account takes the amount of its own. Every
+instrument a source of a centralised exchange names must have one, at the start and at an
+attach, or it is a \`400\`, and so is such a source with \`*\`, which names none. The quote currency of a pool is known only when the pool answers:
+an instrument quoted in one with no amount is left out of the paper simulation, the others
+go on, and \`GET /live/{runId}/paper\` lists it in \`unfunded\`. As returned on a run, it has
+the form it was given in.
+`,
       default: 100,
-      description:
-        "Starting capital of each account, in that account's own quote currency. With `accounts: instrument` it is the capital of EACH instrument's account: it is never the run's total capital and accounts are never added together.",
+      oneOf: [
+        {
+          type: "number",
+          format: "double",
+          exclusiveMinimum: 0,
+          maximum: 1000000000,
+        },
+        {
+          allOf: [
+            {
+              $ref: "#/components/schemas/FundingByCurrency",
+            },
+          ],
+          additionalProperties: {
+            type: "number",
+            maximum: 1000000000,
+          },
+        },
+      ],
     },
     feeRate: {
       type: "number",
@@ -6057,13 +6470,22 @@ in; \`accounts\` is returned when the request gave it.
       description:
         "Which asset fees are charged in. Case-insensitive on start.",
     },
-    percentAmountToLock: {
+    entryPct: {
       type: "number",
       format: "double",
       exclusiveMinimum: 0,
       maximum: 100,
       description:
-        "Share of the account's funds each entry locks, in percent, never more than the balance that is free. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).",
+        "Share of the account's funds each entry locks, in percent, never more than the balance that is free. Unlike in a backtest, it wins over a `lockPcnt` given in the strategy's `params`. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).",
+    },
+    percentAmountToLock: {
+      type: "number",
+      format: "double",
+      exclusiveMinimum: 0,
+      maximum: 100,
+      deprecated: true,
+      description:
+        "The former name of `entryPct`, still accepted. Sending both is a `400`.",
     },
     output: {
       type: "string",
@@ -7078,6 +7500,15 @@ export const LivePaperSchema = {
         $ref: "#/components/schemas/LivePaperAccount",
       },
     },
+    unfunded: {
+      type: "array",
+      maxItems: 100,
+      description:
+        "Instruments the paper simulation leaves out because `initialFunding`, given by currency, names no amount for the currency they are quoted in. Listed from their first `BUY` or `SELL` hint, newest first, at most the 100 most recent. Absent when there is none.",
+      items: {
+        $ref: "#/components/schemas/LivePaperUnfunded",
+      },
+    },
   },
 } as const;
 
@@ -7149,7 +7580,16 @@ export const LivePaperAccountSchema = {
     gaps: {
       type: "integer",
       description:
-        "Times open positions were lost because the run was restarted, or promoted from the sandbox to `live`, with them open.",
+        "Open positions lost because the run was restarted, or promoted from the sandbox to `live`, with them open: one per instrument each time.",
+    },
+    lostPositions: {
+      type: "array",
+      maxItems: 100,
+      description:
+        "The positions `gaps` counts, by name, newest first: at most the 100 most recent. Absent when there is none to name. Positions lost before the platform began to keep this are not named.",
+      items: {
+        $ref: "#/components/schemas/LivePaperLostPosition",
+      },
     },
     openPositions: {
       type: "array",
@@ -7198,7 +7638,7 @@ lack it until it is started again.
         },
       ],
       description:
-        "The funding, fees and sizing of this account, as it applies them. `funding` is the account's own `initialFunding`. `percentAmountToLock` is the share of the account each entry locks when the strategy does not size it itself: the one of the `paper` block, and without one the default of the account mode, 10 on a shared account and `100`, all that is free, on an account per instrument. `buyFee` and `sellFee` are the fees the account is charged: with the `classic` emulator and its default `feeModel`, `fixed`, its own `buyFeeRate` and `sellFeeRate` when its `params` give them, and otherwise the rate the run has for that side; with a `feeModel` that has no rate per side (`makerTaker`) there are none, and the `params` of the `emulator` hold them. An emulator that prices a pool brings its own fees: it has no `buyFee` or `sellFee`, and its `feeLeg` is `QUOTE`.",
+        "The funding, fees and sizing of this account, as it applies them. `funding` is the account's own `initialFunding`. `entryPct` is the share of the account each entry locks when the strategy does not size it itself: the one of the `paper` block, and without one the default of the account mode, 10 on a shared account and `100`, all that is free, on an account per instrument. `buyFee` and `sellFee` are the fees the account is charged: with the `classic` emulator and its default `feeModel`, `fixed`, its own `buyFeeRate` and `sellFeeRate` when its `params` give them, and otherwise the rate the run has for that side; with a `feeModel` that has no rate per side (`makerTaker`) there are none, and the `params` of the `emulator` hold them. An emulator that prices a pool brings its own fees: it has no `buyFee` or `sellFee`, and its `feeLeg` is `QUOTE`.",
     },
   },
 } as const;
@@ -7291,6 +7731,54 @@ export const LivePaperInstrumentSchema = {
       ],
       description:
         "The KPIs of this instrument's closed trades alone, with the account's `initialFunding` as the capital (so `pnlTotalPercent` equals `contributionPct`). Absent until its first closed trade.",
+    },
+  },
+} as const;
+
+export const LivePaperLostPositionSchema = {
+  type: "object",
+  required: ["instrument", "base", "cost", "lostAtMs"],
+  properties: {
+    instrument: {
+      type: "string",
+      example: "BTC/USDT",
+    },
+    base: {
+      type: "number",
+      format: "double",
+      description: "Amount it held, in the base asset.",
+    },
+    cost: {
+      type: "number",
+      format: "double",
+      description: "What it had cost, in the account's currency.",
+    },
+    lostAtMs: {
+      type: "integer",
+      format: "int64",
+      description: "Market time (epoch ms) at which it was reported lost.",
+    },
+  },
+} as const;
+
+export const LivePaperUnfundedSchema = {
+  type: "object",
+  required: ["instrument", "currency", "sinceMs"],
+  properties: {
+    instrument: {
+      type: "string",
+      example: "WETH/USDG",
+    },
+    currency: {
+      type: "string",
+      description: "The currency it is quoted in, which has no amount.",
+      example: "USDG",
+    },
+    sinceMs: {
+      type: "integer",
+      format: "int64",
+      description:
+        "Market time (epoch ms) of the first `BUY` or `SELL` hint left out.",
     },
   },
 } as const;
@@ -7462,7 +7950,7 @@ export const LivePaperEquityCurveSchema = {
         gaps: {
           type: "array",
           description:
-            "Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted or promoted with them open. A gap is not a point of the curve and is not counted in `meta`.",
+            "Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted or promoted with them open. One per position lost, so a time repeats when several were lost at once. A gap is not a point of the curve and is not counted in `meta`.",
           items: {
             type: "integer",
             format: "int64",
@@ -8296,7 +8784,7 @@ export const LiveSignalSchema = {
     },
     kind: {
       type: ["string", "null"],
-      description: `\`BUY\`/\`SELL\` for a \`hint\`, the command name for a \`command\`, \`DETACH\` for a \`system\`; for \`paper\`, what the item is: \`fill\`, \`trade\`, \`equity\`, \`mark\`, \`kpi\` or \`gap\`. Absent otherwise.`,
+      description: `\`BUY\`/\`SELL\` for a \`hint\`, the command name for a \`command\`, \`DETACH\` for a \`system\`; for \`paper\`, what the item is: \`fill\`, \`trade\`, \`equity\`, \`mark\`, \`kpi\`, \`gap\` or \`refused\`. Absent otherwise.`,
     },
     eventTsMs: {
       type: "integer",

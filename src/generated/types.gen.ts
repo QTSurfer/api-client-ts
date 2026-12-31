@@ -756,8 +756,10 @@ export type PrepareRequest = {
   /**
    * Output bar cadence for the prepared range. Coarser cadences are produced on demand by
    * resampling the source and kept for later requests. A target finer
-   * than the source, or not an exact multiple of it, returns `400`. What's accepted, and
-   * what omitting it means, depends on the source:
+   * than the source, or not an exact multiple of it, returns `400`. `1w` and `1q` bars open
+   * on a Monday at 00:00 UTC: `1w` is the week an exchange's weekly candle covers, and `1q` is
+   * 13 of those weeks (91 days), not a calendar quarter. What's accepted, and what omitting
+   * it means, depends on the source:
    *
    * * Managed exchange, `ticker` or `funding` — one of `1s`, `5s`, `1m`, `3m`, `5m`, `15m`,
    * `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `1w`, `1q`; any other label returns `400`,
@@ -960,17 +962,36 @@ export type SweepSpecRequest = {
   };
 };
 
+/**
+ * Funds by quote currency, in place of one number. Each key is a quote currency and its value the
+ * amount, in that currency, for what is quoted in it: `{"SOL": 10, "WETH": 0.5}` gives 10 SOL to
+ * what is quoted in SOL and 0.5 WETH to what is quoted in WETH. Nothing is converted. Currencies
+ * are matched whatever their case; naming one twice is refused.
+ *
+ */
+export type FundingByCurrency = {
+  [key: string]: number;
+};
+
 export type SweepBaseConfig = {
   /**
-   * The funds the run starts with, in the quote currency of the instrument it trades.
+   * The funds the run starts with, in the quote currency of the instrument it trades. A number,
+   * or an amount per quote currency: each run takes the amount of its instrument's quote
+   * currency, and a request that reads an instrument the object names no amount for is a `400`.
+   *
    */
-  initialFunding?: number;
+  initialFunding?: number | FundingByCurrency;
   feeRate?: number;
   buyFeeRate?: number;
   sellFeeRate?: number;
   feeLeg?: "RECEIVED" | "QUOTE" | "BASE";
   /**
-   * Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. Omitted, a backtest sizes every entry with everything available.
+   * Share of the account's funds each entry locks, in percent (0-100], never more than the balance that is free. A single backtest and a sweep size entries by it the same way, as live paper does. In a backtest or a sweep, a `lockPcnt` given in the strategy's `params`, or varied by the sweep, wins over it. Omitted, a backtest sizes every entry with everything available.
+   */
+  entryPct?: number;
+  /**
+   * The former name of `entryPct`, still accepted. Sending both is a `400`.
+   * @deprecated
    */
   percentAmountToLock?: number;
   emulator?: ExecutionEmulator;
@@ -1109,7 +1130,7 @@ export type RunInfo = {
  */
 export type RunInfoEconomy = {
   /**
-   * The funds the run started with, in the quote currency of the instrument it traded: a funding of `100` is 100 units of that currency (USDT on `BTC/USDT`, SOL on a pool quoted in SOL), so the same number is a different amount on a pair quoted in another currency. For a paper account, its own quote currency.
+   * The funds the run started with, in the quote currency of the instrument it traded: a funding of `100` is 100 units of that currency (USDT on `BTC/USDT`, SOL on a pool quoted in SOL), so the same number is a different amount on a pair quoted in another currency. For a paper account, its own quote currency. When `initialFunding` was given by currency it is the amount of the instrument's quote currency; the `runInfo` of a sweep group has none when its datasets started with different amounts, and each entry of `datasets` says its own.
    */
   funding?: number;
   /**
@@ -1127,7 +1148,7 @@ export type RunInfoEconomy = {
   /**
    * The share of the account each entry locks, in percent. `100` for a run that locks everything that is free, which is what a run does when its request sets none.
    */
-  percentAmountToLock?: number;
+  entryPct?: number;
   /**
    * The currency `funding` is counted in: the quote currency of the instrument the run traded (`USDT` on `BTC/USDT` and on `BTC/USDT:USDT`). In a sweep group, present only when every dataset's instrument has the same one. Absent when it cannot be told from the instrument, and on a paper run, whose account has its own.
    */
@@ -1191,8 +1212,10 @@ export type PaperRunInfo = {
    * default give the same value (`initialFunding`, the fee rates, `feeLeg`, `accounts`
    * and `emulator`, where leaving it out is `auto`), and so do sending the same object
    * with its keys in another order and writing `100` or `100.0`. The exception is
-   * `percentAmountToLock`: left out, the size of an entry depends on the strategy and on
-   * the account mode, so it is not the same as sending any value.
+   * `entryPct`: left out, the size of an entry depends on the strategy and on
+   * the account mode, so it is not the same as sending any value. An `initialFunding` given
+   * by currency is not the same configuration as a number, even when every account gets
+   * that number.
    *
    * The strategy `params` of the run, its name, its visibility, its stage and the `output`
    * of its `paper` block are not among its inputs, nor are the versions of the engine, the
@@ -1551,6 +1574,7 @@ export type SweepRunRow = {
    * `true` when the vector has a result at every offset. A vector that is not complete is ranked on the offsets finished so far, after the complete ones, and can move when the rest arrive. Present only on the entries of the `robust` view.
    */
   complete?: boolean;
+  acrossOffsets?: SweepAcrossOffsets;
   /**
    * The vector's result at each offset it has finished, in the order of `offsets`. Present only on the entries of the `robust` view.
    */
@@ -1658,6 +1682,32 @@ export type SweepRunRow = {
    * When only a pointer is present, `GET` the `url` for the curve. Its own `meta` there is the real, possibly size-guarded outcome. This outer `meta` may be a declaration rather than a measurement — for a row whose curve was not promoted, the point count is derived from the trade count (one equity point per closed trade) instead of being read from the store.
    */
   equityCurve?: EquityCurveResult;
+};
+
+/**
+ * What one parameter vector did across the offsets it has a result for. The offsets of a sweep read the same data from different moments, so `totalPnlPct` is a figure to compare vectors with, not the return of a portfolio.
+ */
+export type SweepAcrossOffsets = {
+  /**
+   * The offsets where it closed at least one trade and its run did not abort.
+   */
+  entries: number;
+  /**
+   * The entries with a `pnlPct` above zero.
+   */
+  wins: number;
+  /**
+   * `wins` over `entries`. Absent when there is no entry. It is not the `winRate` of a row, which is the share of one run's trades that won.
+   */
+  winRate?: number;
+  /**
+   * The sum of the `pnlPct` of the entries that gained over the absolute value of the sum of those that lost. Absent when no entry lost, which ranks as the highest value, and when there is no entry.
+   */
+  profitRatio?: number;
+  /**
+   * The sum of the `pnlPct` of the entries.
+   */
+  totalPnlPct: number;
 };
 
 /**
@@ -1832,9 +1882,13 @@ export type ExecuteSweepResult = {
    */
   attaches?: Array<SweepOffsetAttach>;
   /**
-   * Which ordering was actually applied, which is not always the one requested: a sweep with no stored parameter grid cannot be plateau-ranked and falls back to `raw`. Always `raw` when `order=natural`.
+   * Which ordering was actually applied, which is not always the one requested: a sweep with no stored parameter grid cannot be plateau-ranked and falls back to `raw`. Always `raw` when `order=natural` and when `rank` was applied.
    */
   ranking?: "plateau" | "raw";
+  /**
+   * The metrics across the offsets the leaderboard is ordered by, as asked for in `rank`, without spaces. Present only when `rank` was applied.
+   */
+  rank?: string;
   /**
    * Probability of backtest overfitting for the sweep as a whole, by combinatorially symmetric cross-validation: how often the configuration that won in-sample lands below median out-of-sample. Above ~0.5 the sweep is selecting noise, whatever its top row says. Computed once when the last shard finishes, so it is absent while the sweep is still running and on sweeps too small for the statistic to mean anything.
    * For a sweep submitted with `offsets` it is worked out over the runs of each offset on its own (see `attaches`). With `view: robust` it is the highest of them, the one of the most overfit offset, and with `view: offset` it is that offset's.
@@ -1937,14 +1991,82 @@ export type WalkForwardFold = {
 };
 
 /**
+ * What was submitted: `backtest`, one run (`execute`); `sweep`, a parameter sweep (`executeSweep`), walk-forward included; `group`, a sweep over several datasets (`executeSweepGroup`).
+ */
+export type BacktestKind = "backtest" | "sweep" | "group";
+
+export type BacktestList = {
+  /**
+   * The jobs, the last one submitted first.
+   */
+  backtests: Array<BacktestSummary>;
+  /**
+   * Present only when there is another page.
+   */
+  _links?: {
+    next: {
+      /**
+       * The path of the next page, with the same filters.
+       */
+      href: string;
+    };
+  };
+};
+
+export type BacktestSummary = {
+  /**
+   * The `jobId`, `sweepId` or `groupId` the submit answered.
+   */
+  id: string;
+  kind: BacktestKind;
+  strategyId: string;
+  /**
+   * When it was submitted.
+   */
+  createdAt: string;
+  /**
+   * How it stands now. A sweep or a group that is running is `Started`, and one that ended `PARTIAL` or `CANCELLED` is `Aborted`.
+   */
+  status: "New" | "Started" | "Completed" | "Aborted" | "Failed";
+  /**
+   * The exchange of the data, `user` for your own datasets.
+   */
+  exchangeId: string;
+  type: DataSourceType;
+  /**
+   * The instrument it ran on. Absent for a group, which runs over several datasets.
+   */
+  instrument?: string;
+  /**
+   * The start of its data. Absent for a group.
+   */
+  from?: string;
+  /**
+   * The end of its data. Absent for a group.
+   */
+  to?: string;
+  /**
+   * How many datasets a group runs over. Present only for a group.
+   */
+  datasets?: number;
+  _links: {
+    result: {
+      /**
+       * The path its status and result are read at.
+       */
+      href: string;
+    };
+  };
+};
+
+/**
  * A sweep over several of your datasets. It takes the fields of a sweep that apply to every
  * dataset (`strategyId`, `sweep`, `baseConfig`, `equityCurve`, `minTradeFloor`, `shards`,
- * `offset`, `attachDelay`), and names the datasets in exactly one of two ways: `collectionId`,
+ * `offset` or `offsets`, `attachDelay`), and names the datasets in exactly one of two ways: `collectionId`,
  * optionally with `excludeDatasetIds`, or `datasetIds`. Sending both `collectionId` and
  * `datasetIds`, or neither, is `400`, and so is `excludeDatasetIds` without `collectionId`.
  *
- * `offsets`, `walkForward` and `attachContext` are not accepted by a group yet and are
- * `400`. There is no range: each dataset runs over the whole span of its current version,
+ * `walkForward` and `attachContext` are not accepted by a group yet and are `400`. There is no range: each dataset runs over the whole span of its current version,
  * which your plan's `maxRangeDays` must cover.
  *
  */
@@ -1987,7 +2109,51 @@ export type ExecuteSweepGroupRequest = {
    */
   datasetIds?: Array<string>;
   offset?: LateAttachOffset;
+  /**
+   * Several attaches in one group: the whole grid runs at each of them on every dataset, so
+   * the runs are the grid times the offsets times the datasets. All durations or all
+   * date-times, as for a sweep. Two that name the same moment count once. Not with `offset`.
+   *
+   */
+  offsets?: Array<LateAttachOffset>;
   attachDelay?: LateAttachDuration;
+};
+
+/**
+ * What a group would run, as `POST /backtest/user/{type}/executeSweepGroup/validate` answers.
+ */
+export type SweepGroupValidation = {
+  /**
+   * The runs of the whole group, the grid times its offsets times its datasets.
+   */
+  totalRuns: number;
+  /**
+   * The parameter vectors of the grid.
+   */
+  gridSize: number;
+  /**
+   * The datasets the group would freeze now, in ascending order of `datasetId`.
+   */
+  datasets: Array<{
+    datasetId: string;
+    versionId: string;
+    name?: string;
+    instrument?: Instrument;
+    from: string;
+    to: string;
+  }>;
+  /**
+   * The group's offsets, smallest first. Present only when the body sends `offsets`.
+   */
+  offsets?: Array<string>;
+  /**
+   * Every offset that leaves nothing of a dataset to run, by dataset and then in the order of `offsets`, each with the reason. Empty when there is none.
+   */
+  outOfRange: Array<{
+    datasetId: string;
+    offset: string;
+    reason: string;
+  }>;
 };
 
 /**
@@ -2016,6 +2182,14 @@ export type SweepGroupDataset = {
    * End of the version's data, where the sweep of this dataset ends.
    */
   to: string;
+  /**
+   * The quote currency of the dataset's instrument, the one its `pnl` and `funding` are counted in. Absent when it cannot be told from the instrument.
+   */
+  currency?: string;
+  /**
+   * The funds each run of this dataset started with, in `currency`. Absent with it, and when the plan varies `backtestFunding`, as the runs did not share one.
+   */
+  funding?: number;
   /**
    * The prepare this dataset's sweep reads, as the `requestId` path parameter of the sweep routes.
    */
@@ -2052,7 +2226,7 @@ export type ExecuteSweepGroupAccepted = {
    */
   gridSize: number;
   /**
-   * The runs of the whole group, `gridSize` times the number of datasets.
+   * The runs of the whole group, `gridSize` times the number of datasets, times the offsets if there are any.
    */
   totalRuns: number;
   /**
@@ -2064,16 +2238,24 @@ export type ExecuteSweepGroupAccepted = {
    */
   offset?: string;
   /**
-   * The `attachDelay` every dataset attaches at, present with `offset`.
+   * The `attachDelay` every dataset attaches at, present with `offset` or `offsets`.
    */
   attachDelay?: string;
+  /**
+   * The offsets every dataset runs at, in one spelling each and smallest first. Present only when the submit carried them.
+   */
+  offsets?: Array<string>;
 };
 
 /**
- * What one vector did on one dataset. `pnl` is in the currency of that dataset's instrument and is not added across datasets; `pnlPct` is.
+ * What one vector did on one dataset, at one offset for a group with `offsets`. `pnl` is in the currency of that dataset's instrument and is not added across datasets; `pnlPct` is.
  */
 export type SweepGroupCell = {
   datasetId: string;
+  /**
+   * The offset the run attached at, as `offsets` of the response spells it. Present only for a group with `offsets`.
+   */
+  offset?: string;
   /**
    * Closed trades of the run. A run with none is not an entry.
    */
@@ -2097,7 +2279,7 @@ export type SweepGroupCell = {
 };
 
 /**
- * One parameter vector, scored over the datasets whose sweep has a result for it. `gridIx` is its position in the grid, which is the `runIx` of its run in the sweep of every dataset.
+ * One parameter vector, scored over the datasets whose sweep has a result for it. `gridIx` is its position in the grid, which is the `runIx` of its run in the sweep of every dataset, or its `vectorIx` there for a group with `offsets`.
  */
 export type SweepGroupVector = {
   /**
@@ -2105,7 +2287,7 @@ export type SweepGroupVector = {
    */
   rank: number;
   /**
-   * Deterministic zero-based position of the vector in the grid, stable across datasets and ranks. In the sweep of each dataset it is the `runIx` of this vector.
+   * Deterministic zero-based position of the vector in the grid, stable across datasets and ranks. In the sweep of each dataset it is the `runIx` of this vector, or its `vectorIx` for a group with `offsets`.
    */
   gridIx: number;
   /**
@@ -2119,7 +2301,11 @@ export type SweepGroupVector = {
    */
   datasets: number;
   /**
-   * The datasets where the vector closed at least one trade and did not abort. A position still open when the data ends, never closed, does not count.
+   * How many runs the vector is scored over, one per dataset and offset. Present only for a group with `offsets`; without them it is `datasets`.
+   */
+  runs?: number;
+  /**
+   * The datasets where the vector closed at least one trade and did not abort, or with `offsets` the runs, one per dataset and offset. A position still open when the data ends, never closed, does not count.
    */
   entries: number;
   /**
@@ -2143,7 +2329,7 @@ export type SweepGroupVector = {
    */
   aborted: boolean;
   /**
-   * The vector's result on each dataset that has one, in the order of `datasets` of the response.
+   * The vector's result on each dataset that has one, in the order of `datasets` of the response; with `offsets`, one item per dataset and offset, in the order of both.
    */
   byDataset: Array<SweepGroupCell>;
 };
@@ -2155,9 +2341,9 @@ export type ExecuteSweepGroupResult = {
    */
   status: "RUNNING" | "COMPLETED" | "PARTIAL" | "CANCELLED";
   /**
-   * The order the leaderboard is in, the one asked for in `rank` or `winRate` by default.
+   * The order the leaderboard is in: what was asked for in `rank`, without spaces, or `winRate` by default.
    */
-  rank: "winRate" | "profitRatio" | "total";
+  rank: string;
   /**
    * The datasets the group froze, in ascending order of `datasetId`, each with the `status` and `failReason` of its own sweep.
    */
@@ -2191,10 +2377,22 @@ export type ExecuteSweepGroupResult = {
      */
     runsCancelled: number;
     /**
-     * The runs of the whole group, `gridSize` times `datasets`.
+     * The runs of the whole group, the grid times `datasets`, times the offsets if there are any. The query's `offset` does not change it.
      */
     runs: number;
   };
+  /**
+   * The offsets of the group, smallest first. Present only for a group submitted with `offsets`.
+   */
+  offsets?: Array<string>;
+  /**
+   * The delay added to every offset, present with `offsets`.
+   */
+  attachDelay?: string;
+  /**
+   * The one offset the leaderboard is made of, when the query named it.
+   */
+  offset?: string;
   /**
    * The parameter vectors with a result on at least one dataset, in all: the size of the leaderboard before it is limited.
    */
@@ -3190,7 +3388,8 @@ export type DatasetImportRequest = {
    * asynchronously, not at request time (see `DatasetImportState.error`). On `solana`,
    * which has candles only, omitted is the plan's default as candles on every plan.
    * * `cex` — one of `1s`, `5s`, `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`,
-   * `12h`, `1d`, `1w`, `1q`, whether `dataType` is `ticker` or `klines`. Omitted = the
+   * `12h`, `1d`, `1w`, `1q`, whether `dataType` is `ticker` or `klines`. `1w` and `1q` bars
+   * open on a Monday, as in a preparation. Omitted = the
    * plan's default; on a plan that includes the native rate of a source, the finest
    * cadence every part of the range holds.
    *
@@ -3723,7 +3922,7 @@ export type StartLiveRequest = {
  * Paper trading for this run: the fields of a backtest's `baseConfig`, meaning the same, plus
  * `output` and `accounts`. An empty object takes every default. A few defaults and limits are
  * a paper run's own, and each field says which: the upper bound of `initialFunding`, the
- * default of `percentAmountToLock`, which depends on `accounts`, and what an omitted
+ * default of `entryPct`, which depends on `accounts`, and what an omitted
  * `emulator` does. `emulator` takes the same object as a sweep's `baseConfig`.
  * By default each quote currency the run trades gets its own simulated account, opened with
  * `initialFunding` in that currency; with `accounts: instrument` each instrument gets one
@@ -3734,9 +3933,19 @@ export type StartLiveRequest = {
  */
 export type LivePaperConfig = {
   /**
-   * Starting capital of each account, in that account's own quote currency. With `accounts: instrument` it is the capital of EACH instrument's account: it is never the run's total capital and accounts are never added together.
+   * Starting capital of each account, in that account's own quote currency. With `accounts:
+   * instrument` it is the capital of EACH instrument's account: it is never the run's total
+   * capital and accounts are never added together.
+   *
+   * A number, or an amount per quote currency: each account takes the amount of its own. Every
+   * instrument a source of a centralised exchange names must have one, at the start and at an
+   * attach, or it is a `400`, and so is such a source with `*`, which names none. The quote currency of a pool is known only when the pool answers:
+   * an instrument quoted in one with no amount is left out of the paper simulation, the others
+   * go on, and `GET /live/{runId}/paper` lists it in `unfunded`. As returned on a run, it has
+   * the form it was given in.
+   *
    */
-  initialFunding?: number;
+  initialFunding?: number | FundingByCurrency;
   /**
    * Fee rate for both sides (0.001 = 0.1%). Accepted on start; returned resolved into the two fields below.
    */
@@ -3754,7 +3963,12 @@ export type LivePaperConfig = {
    */
   feeLeg?: "RECEIVED" | "QUOTE" | "BASE";
   /**
-   * Share of the account's funds each entry locks, in percent, never more than the balance that is free. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).
+   * Share of the account's funds each entry locks, in percent, never more than the balance that is free. Unlike in a backtest, it wins over a `lockPcnt` given in the strategy's `params`. Omitted, the strategy's own setting applies, and without one 10% (the whole free balance, as a backtest, with `accounts: instrument`, where nothing is shared).
+   */
+  entryPct?: number;
+  /**
+   * The former name of `entryPct`, still accepted. Sending both is a `400`.
+   * @deprecated
    */
   percentAmountToLock?: number;
   /**
@@ -4337,6 +4551,10 @@ export type LivePaper = {
   stage: "SANDBOX" | "LIVE";
   runInfo: PaperRunInfo;
   accounts: Array<LivePaperAccount>;
+  /**
+   * Instruments the paper simulation leaves out because `initialFunding`, given by currency, names no amount for the currency they are quoted in. Listed from their first `BUY` or `SELL` hint, newest first, at most the 100 most recent. Absent when there is none.
+   */
+  unfunded?: Array<LivePaperUnfunded>;
 };
 
 /**
@@ -4381,9 +4599,13 @@ export type LivePaperAccount = {
    */
   trades: number;
   /**
-   * Times open positions were lost because the run was restarted, or promoted from the sandbox to `live`, with them open.
+   * Open positions lost because the run was restarted, or promoted from the sandbox to `live`, with them open: one per instrument each time.
    */
   gaps: number;
+  /**
+   * The positions `gaps` counts, by name, newest first: at most the 100 most recent. Absent when there is none to name. Positions lost before the platform began to keep this are not named.
+   */
+  lostPositions?: Array<LivePaperLostPosition>;
   openPositions: Array<LivePaperPosition>;
   kpi?: LivePaperKpi;
   effective?: LivePaperEffective;
@@ -4409,7 +4631,7 @@ export type LivePaperAccount = {
 export type LivePaperEffective = {
   emulator?: ExecutionEmulator;
   /**
-   * The funding, fees and sizing of this account, as it applies them. `funding` is the account's own `initialFunding`. `percentAmountToLock` is the share of the account each entry locks when the strategy does not size it itself: the one of the `paper` block, and without one the default of the account mode, 10 on a shared account and `100`, all that is free, on an account per instrument. `buyFee` and `sellFee` are the fees the account is charged: with the `classic` emulator and its default `feeModel`, `fixed`, its own `buyFeeRate` and `sellFeeRate` when its `params` give them, and otherwise the rate the run has for that side; with a `feeModel` that has no rate per side (`makerTaker`) there are none, and the `params` of the `emulator` hold them. An emulator that prices a pool brings its own fees: it has no `buyFee` or `sellFee`, and its `feeLeg` is `QUOTE`.
+   * The funding, fees and sizing of this account, as it applies them. `funding` is the account's own `initialFunding`. `entryPct` is the share of the account each entry locks when the strategy does not size it itself: the one of the `paper` block, and without one the default of the account mode, 10 on a shared account and `100`, all that is free, on an account per instrument. `buyFee` and `sellFee` are the fees the account is charged: with the `classic` emulator and its default `feeModel`, `fixed`, its own `buyFeeRate` and `sellFeeRate` when its `params` give them, and otherwise the rate the run has for that side; with a `feeModel` that has no rate per side (`makerTaker`) there are none, and the `params` of the `emulator` hold them. An emulator that prices a pool brings its own fees: it has no `buyFee` or `sellFee`, and its `feeLeg` is `QUOTE`.
    */
   economy?: RunInfoEconomy;
 };
@@ -4476,6 +4698,34 @@ export type LivePaperInstrument = {
    * The KPIs of this instrument's closed trades alone, with the account's `initialFunding` as the capital (so `pnlTotalPercent` equals `contributionPct`). Absent until its first closed trade.
    */
   kpi?: LivePaperKpi;
+};
+
+export type LivePaperLostPosition = {
+  instrument: string;
+  /**
+   * Amount it held, in the base asset.
+   */
+  base: number;
+  /**
+   * What it had cost, in the account's currency.
+   */
+  cost: number;
+  /**
+   * Market time (epoch ms) at which it was reported lost.
+   */
+  lostAtMs: number;
+};
+
+export type LivePaperUnfunded = {
+  instrument: string;
+  /**
+   * The currency it is quoted in, which has no amount.
+   */
+  currency: string;
+  /**
+   * Market time (epoch ms) of the first `BUY` or `SELL` hint left out.
+   */
+  sinceMs: number;
 };
 
 export type LivePaperPosition = {
@@ -4580,7 +4830,7 @@ export type LivePaperEquityCurve = EquityCurveResult & {
    */
   measure: "equity" | "realisedPnl" | "totalPnl";
   /**
-   * Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted or promoted with them open. A gap is not a point of the curve and is not counted in `meta`.
+   * Market times (epoch ms, oldest first) at which open positions were lost because the run was restarted or promoted with them open. One per position lost, so a time repeats when several were lost at once. A gap is not a point of the curve and is not counted in `meta`.
    */
   gaps: Array<number>;
   /**
@@ -4974,7 +5224,7 @@ export type LiveSignal = {
    */
   type: "hint" | "info" | "marker" | "command" | "paper" | "system";
   /**
-   * `BUY`/`SELL` for a `hint`, the command name for a `command`, `DETACH` for a `system`; for `paper`, what the item is: `fill`, `trade`, `equity`, `mark`, `kpi` or `gap`. Absent otherwise.
+   * `BUY`/`SELL` for a `hint`, the command name for a `command`, `DETACH` for a `system`; for `paper`, what the item is: `fill`, `trade`, `equity`, `mark`, `kpi`, `gap` or `refused`. Absent otherwise.
    */
   kind?: string | null;
   /**
@@ -6181,6 +6431,57 @@ export type GetStrategyCodeResponses = {
 export type GetStrategyCodeResponse =
   GetStrategyCodeResponses[keyof GetStrategyCodeResponses];
 
+export type ListBacktestsData = {
+  body?: never;
+  path?: never;
+  query?: {
+    /**
+     * Only the jobs of this kind. Any other value is `400`.
+     */
+    kind?: BacktestKind;
+    /**
+     * Only the jobs of this strategy.
+     */
+    strategyId?: string;
+    /**
+     * How many to return, at most. A higher value than the maximum is read as the maximum.
+     */
+    limit?: number;
+    /**
+     * Where the page starts, taken from `_links.next.href`. Without it, the first page.
+     */
+    cursor?: string;
+  };
+  url: "/backtests";
+};
+
+export type ListBacktestsErrors = {
+  /**
+   * The `kind`, `limit` or `cursor` is not valid.
+   */
+  400: ResponseError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+};
+
+export type ListBacktestsError = ListBacktestsErrors[keyof ListBacktestsErrors];
+
+export type ListBacktestsResponses = {
+  /**
+   * One page of the list, empty when there is nothing.
+   */
+  200: BacktestList;
+};
+
+export type ListBacktestsResponse =
+  ListBacktestsResponses[keyof ListBacktestsResponses];
+
 export type PrepareBacktestData = {
   /**
    * The required data to prepare a backtesting
@@ -6502,13 +6803,17 @@ export type GetSweepResultData = {
      * For a sweep submitted with `offsets`: read the sweep at this one offset. It is matched by value, so `90m` finds `1h30m`; a value that is not one of the sweep's offsets is `400`, and the message lists the ones that are. The response is then the view of a sweep run at that offset alone: that offset's rows, plateau scores, deflated Sharpe over its grid and its own `pbo`, with `view: offset`. It has no effect on a sweep submitted without `offsets`.
      */
     offset?: string;
+    /**
+     * For the `robust` view of a sweep submitted with `offsets`: order the vectors by these metrics across their offsets. One metric, or several separated by commas with the most important first: `winRate`, the share of the offsets it traded at where it gained; `profitRatio`, the sum of its gains over the sum of its losses; `totalPnlPct`, also `total`, the sum of its `pnlPct`. Each is descending, and the ones left out settle the ties, in that order. `ranking` is then `raw`. Any other name, or a metric named twice, is `400`. It has no effect with `offset`, with `order=natural` or on a sweep submitted without `offsets`; the response carries `rank` only when it was applied.
+     */
+    rank?: string;
   };
   url: "/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}";
 };
 
 export type GetSweepResultErrors = {
   /**
-   * The `offset` is not one of the sweep's `offsets`; the message lists the ones that are.
+   * The `offset` is not one of the sweep's `offsets`, or `rank` names something that is not a metric, or one twice; the message lists the ones that are.
    */
   400: ResponseError;
   /**
@@ -6678,14 +6983,14 @@ export type ExecuteSweepGroupErrors = {
    * it does not exist or is not yours, it is deleted, it has no ready current version, it
    * holds the wrong kind of data for `type` (a `kline` group over a dataset that is not
    * `klines`), or its span is longer than your plan's `maxRangeDays`.
-   * * `offsets`, `walkForward` or `attachContext`, which a group does not take yet.
-   * * An invalid sweep specification, an invalid `offset` or `attachDelay`, an `offset` that
-   * falls outside the data of a dataset (the message names it), or a `type` that cannot be
-   * swept (`funding`).
+   * * `walkForward` or `attachContext`, which a group does not take yet.
+   * * An invalid sweep specification, an invalid `offset`, `offsets` or `attachDelay`, an
+   * offset that falls outside the data of a dataset (the message names it), or a `type`
+   * that cannot be swept (`funding`).
    * * A grid over what your plan allows, or over the platform's ceiling on the runs of a
    * sweep.
-   * * Too many datasets for one group, or too many runs for it: the datasets times the grid.
-   * The message says how many datasets, how large the grid and the product it asked for.
+   * * Too many datasets for one group, or too many runs for it: the datasets times the grid,
+   * times the offsets. The message says how many of each and the product it asked for.
    *
    */
   400: ResponseError;
@@ -6734,6 +7039,60 @@ export type ExecuteSweepGroupResponses = {
 
 export type ExecuteSweepGroupResponse =
   ExecuteSweepGroupResponses[keyof ExecuteSweepGroupResponses];
+
+export type ValidateSweepGroupData = {
+  body: ExecuteSweepGroupRequest;
+  path: {
+    /**
+     * The `type` the group would be submitted with.
+     */
+    type: DataSourceType;
+  };
+  query?: never;
+  url: "/backtest/user/{type}/executeSweepGroup/validate";
+};
+
+export type ValidateSweepGroupErrors = {
+  /**
+   * The body would be refused by the group, with the same message.
+   */
+  400: ResponseError;
+  /**
+   * The strategy uses the pro indicators and your plan does not include them, as for the group.
+   */
+  402: PlanRequiredError;
+  /**
+   * The API key behind the token does not carry the scope this operation needs; `required` names
+   * it. Create or edit the key in the web app to give it that scope, then ask for a new token:
+   * the scopes of a token are the ones the key had when it was issued. See
+   * [Authentication and scopes](https://github.com/QTSurfer/qtsurfer-api/blob/main/docs/auth.md).
+   *
+   */
+  403: InsufficientScopeError;
+  /**
+   * No such collection for this user. A collection that is not yours is answered exactly as one
+   * that does not exist, and the message names the collection.
+   *
+   */
+  404: ResponseError;
+  /**
+   * The strategy no longer works with the current version of the platform, as for the group.
+   */
+  409: ResponseError;
+};
+
+export type ValidateSweepGroupError =
+  ValidateSweepGroupErrors[keyof ValidateSweepGroupErrors];
+
+export type ValidateSweepGroupResponses = {
+  /**
+   * What the group would run.
+   */
+  200: SweepGroupValidation;
+};
+
+export type ValidateSweepGroupResponse =
+  ValidateSweepGroupResponses[keyof ValidateSweepGroupResponses];
 
 export type CancelSweepGroupData = {
   body?: never;
@@ -6796,16 +7155,20 @@ export type GetSweepGroupResultData = {
   };
   query?: {
     /**
-     * The order of the leaderboard. `winRate` ranks by the share of datasets where the vector gained, then its `profitRatio`, then `totalPnlPct`. `profitRatio` ranks by `profitRatio`, then `winRate`, then `totalPnlPct`. `total` ranks by `totalPnlPct`, then `winRate`, then `profitRatio`. Any other value is `400` and the message lists these.
+     * The order of the leaderboard: one metric, or several separated by commas with the most important first, as in `winRate,totalPnlPct,profitRatio`. The metrics are `winRate`, `profitRatio` and `totalPnlPct`, which `total` names too, each descending. The ones left out settle the ties, in that same order. Any other name, or a metric named twice, is `400`.
      */
-    rank?: "winRate" | "profitRatio" | "total";
+    rank?: string;
+    /**
+     * For a group submitted with `offsets`, the one offset the leaderboard is made of, in any spelling of it (`90m` is `1h30m`). Without it the leaderboard is over all of them. An offset the group does not have is `400`, and the message lists the ones it has. Ignored for a group without `offsets`.
+     */
+    offset?: string;
   };
   url: "/backtest/user/{type}/executeSweepGroup/{groupId}";
 };
 
 export type GetSweepGroupResultErrors = {
   /**
-   * The `rank` is not one of the orders the group has; the message lists them.
+   * The `rank` names something that is not a metric of the group, or one twice, or the group does not have the `offset`; the message says which exist.
    */
   400: ResponseError;
   /**

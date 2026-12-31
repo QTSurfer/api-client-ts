@@ -92,8 +92,8 @@ pluggable token stores so callers don't reinvent that plumbing.
 
 All operations are exported as standalone functions; every operation accepts an `Options` object and returns `{ data, error, response }`.
 
-The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 95 operations**
-the spec declares are exported. The rows below describe **spec version 0.128.104**, which is versioned
+The table is exhaustive: `src/generated/` is produced from the OpenAPI spec, so **all 97 operations**
+the spec declares are exported. The rows below describe **spec version 0.128.108**, which is versioned
 independently of this package.
 
 | Function | Method | Path | Purpose |
@@ -123,10 +123,12 @@ independently of this package.
 | `getSweepSensitivity` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}/sensitivity` | Get sweep sensitivity surfaces across offsets or at a single offset |
 | `getSweepRunEquityCurve` | GET | `/backtest/{exchangeId}/{type}/executeSweep/{requestId}/{sweepId}/runs/{runIx}/equityCurve` | Get one sweep trial's equity curve |
 | `executeSweepGroup` | POST | `/backtest/user/{type}/executeSweepGroup` | Sweep a strategy over several of your datasets at once |
+| `validateSweepGroup` | POST | `/backtest/user/{type}/executeSweepGroup/validate` | Preview a sweep group and check offsets against each dataset |
 | `getSweepGroupResult` | GET | `/backtest/user/{type}/executeSweepGroup/{groupId}` | Get the progress and the cross-dataset leaderboard of a sweep group |
 | `cancelSweepGroup` | DELETE | `/backtest/user/{type}/executeSweepGroup/{groupId}` | Cancel a sweep over several datasets |
 | `executeBacktest` | POST | `/backtest/{exchangeId}/{type}/execute` | Execute a compiled strategy against a prepared dataset with optional late attach and notice data (`attachContext`). HTTP `409` can require re-registering a strategy compiled for an older platform version |
 | `cancelBacktest` | DELETE | `/backtest/{exchangeId}/{type}/execute/{jobId}` | Cancel a running backtest execution |
+| `listBacktests` | GET | `/backtests` | Page your backtests, sweeps and sweep groups |
 | `getBacktestResult` | GET | `/backtest/{exchangeId}/{type}/execute/{jobId}` | Get the result of a backtest execution job |
 | `listDatasets` | GET | `/datasets` | List datasets, optionally filtered by collection or including deleted datasets and their deletion times |
 | `createDataset` | POST | `/datasets` | Create a dataset and obtain its first upload session |
